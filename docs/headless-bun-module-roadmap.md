@@ -552,6 +552,36 @@ Supervision for this process is still open (today it is a manual process; the ap
 working while it lives). Next step: teach `openbot-up` a `OPENBOT_SERVER=headless` mode so
 the same lifecycle commands supervise the Bun host instead of the Electron one.
 
+### Milestone 9 (2026-12-01 early UTC): what the phone actually uses, and what is missing
+
+A full phone session against the Bun host (1 277 support-log lines) shows **zero non-2xx
+responses**: every Team API route the app called answered 200. The only failures were
+transport-level. Inventory measured:
+
+- **Working**: agents list/status/models/usage, conversation pages and reads, message
+  send (9 turns), queue, tasks, threads (139 reads/branches), routines list, memories,
+  skills list (22), MCP servers, sidebar pins/folders, colours, notification levels,
+  push registration (42), admin agent settings/folders/backup-models/session-settings,
+  provider accounts list/usage/models/pool, usage credits, host personality, workspace
+  files, analytics. Latencies p50 70–530 ms; the slowest real call was
+  `/v1/admin/agents/session-settings` at 9 s.
+- **Transport bug found and fixed** (`e76eed6db`): 41 x
+  `addIceCandidate ... remote description was null` — werift gathers inside
+  `setLocalDescription`, so candidates reached the phone before the answer. They are now
+  held per connection and flushed right after the answer, with their sdpMid/mLineIndex.
+- **Not supported by design**: remote desktop (no `remoteScreen`: the desktop channel
+  closes; 8 logged failures) and the browser surface (`HeadlessBrowserHost` refuses every
+  call, so `/v1/browser/*` answers 200 with empty state but actions fail).
+- **Not exposed by the headless server options** (`main.ts` passes only store, agents,
+  mailbox, browser): connectors (WhatsApp/Telegram/Discord/Slack), MCP management,
+  storage/attachments v1, live voice/transcription, vault/password managers, workflows,
+  CRM, channels, machine resources, host admin/update/restart. The app hides the UIs
+  because the capabilities are absent, but the features are simply not there yet.
+- **Push**: registration works, but `main.ts` has no push sender, so no notification is
+  delivered when a turn finishes in the background.
+- Capability surface at protocol 9: **98** capabilities served (the app at v10 receives
+  the same set split into the v10 lists).
+
 ## Non-goals for the first milestone
 
 - No Computer Use / GUI automation, desktop notifications, tray/dock, deep links or
