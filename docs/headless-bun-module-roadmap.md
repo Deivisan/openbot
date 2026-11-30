@@ -480,6 +480,29 @@ from the headless test yet).
   was restored immediately after the measurement.
 - 12/12 quality gates still PASS with the new modules.
 
+### Milestone 7 (2026-11-30 late): the 0.81.3 port — real workspace on Bun
+
+- **Why**: the fork's database schema was 66 and the shipped 0.81.3 writes 73, so the
+  first live publish served an empty workspace. The fork's history had no common
+  ancestor with upstream (it was squashed at import), so the port is a fresh worktree,
+  not a rebase: `git worktree add ../openbot-0813 -b headless-server-mode-0813 v0.81.3`,
+  then the package (and its two docs) copied on top. Nothing upstream is patched — the
+  whole headless track is additive.
+- **Protocol drift handled** (the 0.81.x Signal surface grew): `bridge.moveSignal` with
+  a waiter that survives the old socket's close (peers stay up), `go-away` →
+  `signalGoAway` for the gateway's drain timer, `sessions-ended` closing the matching
+  peers, `account-{profile,servers}-changed`, `host-waiting` carrying `homeWatch`, and
+  the peer option rename `unknownMemberConnected` → `memberConnected(membershipId,
+  role)`. `effect` now resolves from the workspace catalog (4.0.6); werift stays 0.29.0.
+- **Measured on the phone**, Electron host stopped, copy of the real userData:
+  `openbot.db` schema 73 opens with **11 agents, 99 memories, 6 routines, 7 threads**;
+  `account=signed_in`, `remote=online` on the real `serverId`, `/v1/status` →
+  `server_message="the phone can reach this host"`; the bridge holds live TURN
+  allocations to the account relay. Quality gates **12/12 PASS**; BRIDGE PASS 795 ms;
+  publish online in 17 ms.
+- The old `headless-server-mode` branch stays as the 0.75-era record; the 0.81.3 branch
+  is the one that can serve the user's data.
+
 ## Non-goals for the first milestone
 
 - No Computer Use / GUI automation, desktop notifications, tray/dock, deep links or
