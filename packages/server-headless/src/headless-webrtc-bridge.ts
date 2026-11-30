@@ -60,6 +60,9 @@ interface Connection {
   channels: Map<TeamWebRtcChannel, RTCDataChannel>;
   decoders: Map<TeamWebRtcChannel, TeamWebRtcPayloadDecoder>;
   pendingCandidates: RTCIceCandidateInit[];
+  /** Our own candidates heard before the answer went out; Chromium refuses them first. */
+  pendingLocalCandidates: { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null }[];
+  answerSent: boolean;
   connected: boolean;
   pathLost: boolean;
   closed: boolean;
@@ -104,6 +107,10 @@ function sdpFingerprint(sdp: string | undefined): string | undefined {
     ?.match(/^a=fingerprint:sha-256\s+([^\r\n]+)$/imu)?.[1]
     ?.trim()
     .toUpperCase();
+}
+
+function log(line: string): void {
+  console.log(`${new Date().toISOString()} ${line}`);
 }
 
 function errorText(error: unknown): string {
@@ -336,7 +343,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       void this.#handleSignal(host, message).catch((error) => {
         refusal = errorText(error);
         if (process.env.DEBUG_SIGNAL)
-          console.log(`[signal!] ${message.type} threw: ${errorText(error)}\n${error instanceof Error ? error.stack : ""}`);
+          log(`[signal!] ${message.type} threw: ${errorText(error)}\n${error instanceof Error ? error.stack : ""}`);
         this.#failSignal(host, "protocol_error", errorText(error));
       });
     });
@@ -385,7 +392,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
   async #handleSignal(host: HostState, message: SignalServerMessage): Promise<void> {
     if (host.closed) return;
-    if (process.env.DEBUG_SIGNAL) console.log(`[signal<-] ${message.type} ${"connectionId" in message ? String(message.connectionId) : ""}`);
+    if (process.env.DEBUG_SIGNAL) log(`[signal<-] ${message.type} ${"connectionId" in message ? String(message.connectionId) : ""}`);
     switch (message.type) {
       case "ready": {
         host.resumeToken = message.resumeToken;
@@ -439,6 +446,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           channels: new Map(),
           decoders: new Map(),
           pendingCandidates: [],
+          pendingLocalCandidates: [],
+          answerSent: false,
           connected: false,
           pathLost: false,
           closed: false,
@@ -459,7 +468,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       }
       case "offer": {
         const target = this.#connectionFor(host, message.connectionId);
-        if (!target) return;
+        if (!target) {
+          log(`[signal?] offer for unknown connection ${String(message.connectionId)}; ignored`);
+          return;
+        }
         const connection = target.connection ?? this.#createConnection(host, target);
         target.connection = connection;
         await connection.setRemoteDescription({ type: "offer", sdp: message.sdp });
@@ -471,13 +483,13 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         // never receives an answer. Send the applied answer immediately (trickle) and
         // start the transports ourselves; gathering keeps running in the background.
         void connection.setLocalDescription(answer).catch((error) => {
-          if (process.env.DEBUG_SIGNAL) console.log(`[answer!] ${target.connectionId} ${errorText(error)}`);
+          if (process.env.DEBUG_SIGNAL) log(`[answer!] ${target.connectionId} ${errorText(error)}`);
         });
         const sdp = await this.#appliedLocalSdp(connection, answer.sdp);
         if (process.env.DEBUG_SIGNAL) {
           const setup = sdp.match(/a=setup:(\w+)/)?.[1];
           const ufrag = sdp.match(/a=ice-ufrag:(\S+)/)?.[1];
-          console.log(`[answer] ${target.connectionId} bytes=${sdp.length} setup=${setup} ufrag=${ufrag}`);
+          log(`[answer] ${target.connectionId} bytes=${sdp.length} setup=${setup} ufrag=${ufrag}`);
         }
         this.#sendSignal(host, {
           type: "answer",
@@ -486,6 +498,18 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           channel: "team",
           sdp,
         });
+        target.answerSent = true;
+        for (const held of target.pendingLocalCandidates.splice(0)) {
+          this.#sendSignal(host, {
+            type: "ice-candidate",
+            version: SIGNAL_PROTOCOL_VERSION,
+            connectionId: target.connectionId,
+            channel: "team",
+            candidate: held.candidate,
+            sdpMid: held.sdpMid,
+            sdpMLineIndex: held.sdpMLineIndex,
+          });
+        }
         // Even when gathering is still waiting on an unreachable ICE server, the
         // transports have to start: the peer is already sending its checks.
         this.#startTransports(connection);
@@ -506,7 +530,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           sdpMid: message.sdpMid,
           sdpMLineIndex: message.sdpMLineIndex,
         };
-        if (process.env.DEBUG_SIGNAL) console.log(`[ice<-] ${target.connectionId} ${message.candidate}`);
+        if (process.env.DEBUG_SIGNAL) log(`[ice<-] ${target.connectionId} ${message.candidate}`);
         if (!target.connection?.remoteDescription) target.pendingCandidates.push(candidate);
         else await target.connection.addIceCandidate(candidate);
         return;
@@ -565,7 +589,19 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     }) => {
       const candidate = event?.candidate;
       if (!candidate?.candidate) return;
-      if (process.env.DEBUG_SIGNAL) console.log(`[ice->] ${state.connectionId} ${candidate.candidate}`);
+      if (!state.answerSent) {
+        // The peer cannot take a candidate before it applied the answer: Chromium throws
+        // "remote description was null" and some clients drop the channel. Hold them and
+        // send right after the answer, in order.
+        state.pendingLocalCandidates.push({
+          candidate: candidate.candidate,
+          sdpMid: candidate.sdpMid ?? null,
+          sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+        });
+        if (process.env.DEBUG_SIGNAL) log(`[ice~] ${state.connectionId} held until answer`);
+        return;
+      }
+      if (process.env.DEBUG_SIGNAL) log(`[ice->] ${state.connectionId} ${candidate.candidate}`);
       this.#sendSignal(host, {
         type: "ice-candidate",
         version: SIGNAL_PROTOCOL_VERSION,
@@ -580,19 +616,19 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       this.#bindChannel(host, state, event.channel);
     };
     connection.oniceconnectionstatechange = () => {
-      if (process.env.DEBUG_SIGNAL) console.log(`[ice-state] ${state.connectionId} -> ${connection.iceConnectionState}`);
+      if (process.env.DEBUG_SIGNAL) log(`[ice-state] ${state.connectionId} -> ${connection.iceConnectionState}`);
     };
     connection.onicecandidateerror = (event: { errorText?: string; url?: string; address?: string; port?: number }) => {
       if (process.env.DEBUG_SIGNAL)
         console.log(`[ice-error] ${state.connectionId} ${event.url ?? ""} ${event.address ?? ""}:${event.port ?? ""} ${event.errorText ?? ""}`);
     };
     connection.onsignalingstatechange = () => {
-      if (process.env.DEBUG_SIGNAL) console.log(`[sig-state] ${state.connectionId} -> ${connection.signalingState}`);
+      if (process.env.DEBUG_SIGNAL) log(`[sig-state] ${state.connectionId} -> ${connection.signalingState}`);
     };
     connection.onconnectionstatechange = () => {
       if (state.closed) return;
       const phase = connection.connectionState;
-      if (process.env.DEBUG_SIGNAL) console.log(`[pc] ${state.connectionId} -> ${phase} ice=${connection.iceConnectionState} gather=${connection.iceGatheringState}`);
+      if (process.env.DEBUG_SIGNAL) log(`[pc] ${state.connectionId} -> ${phase} ice=${connection.iceConnectionState} gather=${connection.iceGatheringState}`);
       if (phase === "connected") {
         state.pathLost = false;
         this.#reportConnected(state);
@@ -625,10 +661,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     if (typeof starter !== "function") return;
     try {
       void starter.call(connection).catch((error) => {
-        if (process.env.DEBUG_SIGNAL) console.log(`[connect!] ${errorText(error)}`);
+        if (process.env.DEBUG_SIGNAL) log(`[connect!] ${errorText(error)}`);
       });
     } catch (error) {
-      if (process.env.DEBUG_SIGNAL) console.log(`[connect!] ${errorText(error)}`);
+      if (process.env.DEBUG_SIGNAL) log(`[connect!] ${errorText(error)}`);
     }
   }
 
