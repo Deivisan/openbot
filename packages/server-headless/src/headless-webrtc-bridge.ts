@@ -335,6 +335,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       if (!message) return;
       void this.#handleSignal(host, message).catch((error) => {
         refusal = errorText(error);
+        if (process.env.DEBUG_SIGNAL)
+          console.log(`[signal!] ${message.type} threw: ${errorText(error)}\n${error instanceof Error ? error.stack : ""}`);
         this.#failSignal(host, "protocol_error", errorText(error));
       });
     });
@@ -383,6 +385,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
   async #handleSignal(host: HostState, message: SignalServerMessage): Promise<void> {
     if (host.closed) return;
+    if (process.env.DEBUG_SIGNAL) console.log(`[signal<-] ${message.type} ${"connectionId" in message ? String(message.connectionId) : ""}`);
     switch (message.type) {
       case "ready": {
         host.resumeToken = message.resumeToken;
@@ -462,14 +465,30 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         await connection.setRemoteDescription({ type: "offer", sdp: message.sdp });
         await this.#flushCandidates(target);
         const answer = await connection.createAnswer();
-        await connection.setLocalDescription(answer);
+        // werift's setLocalDescription applies the description first and only then
+        // waits for ICE gathering to finish before calling connect(). A STUN/TURN URL
+        // this network cannot reach keeps that wait alive for minutes, so the peer
+        // never receives an answer. Send the applied answer immediately (trickle) and
+        // start the transports ourselves; gathering keeps running in the background.
+        void connection.setLocalDescription(answer).catch((error) => {
+          if (process.env.DEBUG_SIGNAL) console.log(`[answer!] ${target.connectionId} ${errorText(error)}`);
+        });
+        const sdp = await this.#appliedLocalSdp(connection, answer.sdp);
+        if (process.env.DEBUG_SIGNAL) {
+          const setup = sdp.match(/a=setup:(\w+)/)?.[1];
+          const ufrag = sdp.match(/a=ice-ufrag:(\S+)/)?.[1];
+          console.log(`[answer] ${target.connectionId} bytes=${sdp.length} setup=${setup} ufrag=${ufrag}`);
+        }
         this.#sendSignal(host, {
           type: "answer",
           version: SIGNAL_PROTOCOL_VERSION,
           connectionId: target.connectionId,
           channel: "team",
-          sdp: answer.sdp,
+          sdp,
         });
+        // Even when gathering is still waiting on an unreachable ICE server, the
+        // transports have to start: the peer is already sending its checks.
+        this.#startTransports(connection);
         return;
       }
       case "answer": {
@@ -487,6 +506,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           sdpMid: message.sdpMid,
           sdpMLineIndex: message.sdpMLineIndex,
         };
+        if (process.env.DEBUG_SIGNAL) console.log(`[ice<-] ${target.connectionId} ${message.candidate}`);
         if (!target.connection?.remoteDescription) target.pendingCandidates.push(candidate);
         else await target.connection.addIceCandidate(candidate);
         return;
@@ -545,6 +565,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     }) => {
       const candidate = event?.candidate;
       if (!candidate?.candidate) return;
+      if (process.env.DEBUG_SIGNAL) console.log(`[ice->] ${state.connectionId} ${candidate.candidate}`);
       this.#sendSignal(host, {
         type: "ice-candidate",
         version: SIGNAL_PROTOCOL_VERSION,
@@ -558,9 +579,20 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     connection.ondatachannel = (event: { channel: RTCDataChannel }) => {
       this.#bindChannel(host, state, event.channel);
     };
+    connection.oniceconnectionstatechange = () => {
+      if (process.env.DEBUG_SIGNAL) console.log(`[ice-state] ${state.connectionId} -> ${connection.iceConnectionState}`);
+    };
+    connection.onicecandidateerror = (event: { errorText?: string; url?: string; address?: string; port?: number }) => {
+      if (process.env.DEBUG_SIGNAL)
+        console.log(`[ice-error] ${state.connectionId} ${event.url ?? ""} ${event.address ?? ""}:${event.port ?? ""} ${event.errorText ?? ""}`);
+    };
+    connection.onsignalingstatechange = () => {
+      if (process.env.DEBUG_SIGNAL) console.log(`[sig-state] ${state.connectionId} -> ${connection.signalingState}`);
+    };
     connection.onconnectionstatechange = () => {
       if (state.closed) return;
       const phase = connection.connectionState;
+      if (process.env.DEBUG_SIGNAL) console.log(`[pc] ${state.connectionId} -> ${phase} ice=${connection.iceConnectionState} gather=${connection.iceGatheringState}`);
       if (phase === "connected") {
         state.pathLost = false;
         this.#reportConnected(state);
@@ -574,6 +606,30 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       }
     };
     return connection;
+  }
+
+
+  /** The SDP of the answer once werift applied it; `answer.sdp` when it never did. */
+  async #appliedLocalSdp(connection: RTCPeerConnection, fallback: string | undefined): Promise<string> {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const applied = connection.localDescription?.sdp;
+      if (applied) return applied;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return fallback ?? "";
+  }
+
+  /** Starts ICE/DTLS as soon as the answer is applied, without waiting for gathering. */
+  #startTransports(connection: RTCPeerConnection): void {
+    const starter = (connection as unknown as { connect?: () => Promise<void> }).connect;
+    if (typeof starter !== "function") return;
+    try {
+      void starter.call(connection).catch((error) => {
+        if (process.env.DEBUG_SIGNAL) console.log(`[connect!] ${errorText(error)}`);
+      });
+    } catch (error) {
+      if (process.env.DEBUG_SIGNAL) console.log(`[connect!] ${errorText(error)}`);
+    }
   }
 
   async #flushCandidates(state: Connection): Promise<void> {
