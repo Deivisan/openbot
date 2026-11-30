@@ -503,6 +503,55 @@ from the headless test yet).
 - The old `headless-server-mode` branch stays as the 0.75-era record; the 0.81.3 branch
   is the one that can serve the user's data.
 
+### Milestone 8 (2026-11-30, night): the phone finally connects — two root causes
+
+The Bun host published and answered `offer` with candidates, yet the phone showed
+"Reconectando" and dropped the peer after ~20 s with a `disconnect`. Two independent
+bugs explained it, both measured on the device:
+
+1. **The Electron kept coming back.** `/etc/profile.d/openbot-start.sh` and `~/.zprofile`
+   run `openbot-start` on every login shell, and `openbot-start` only checked
+   "is openbot.real alive?" — it ignored the manual-stop marker `openbot-up stop`
+   writes. So every shell an agent ran with its cwd inside the checkout started the
+   Electron again (~5 min after each stop), both hosts registered the same `serverId`,
+   the account rotated the machine token and the phone bounced between them
+   (`peer event-reset` every 30 s). Fixed in DevSan-Zsh `46ffa82`: `openbot-start` reads
+   `$RUNDIR/openbot-up.manual-stop` (`OPENBOT_UP_MANUAL_STOP`) and starts nothing —
+   server, watcher or root bridge — while it exists.
+2. **werift never sent the answer.** `RTCPeerConnection#setLocalDescription` applies the
+   description, then `await`s `gatherCandidates()` and only after that calls `connect()`.
+   One unreachable STUN/TURN URL keeps that wait alive for minutes: the answer never left,
+   the transports never started, and the phone timed out and sent `disconnect` (our handler
+   then surfaced `RTCPeerConnection is closed`). Fixed in `dfdc46e15`: the applied answer is
+   sent immediately (poll `localDescription`, 1 s cap, fall back to `answer.sdp`), then
+   `pc.connect()` starts ICE/DTLS while gathering keeps running in the background.
+
+**Measured after both fixes** (Electron fully stopped, REAL userData, host running as the
+`openbot` user): `peer-ready` → `answer setup=active` → `ice-state checking` → `connected`
+in about one second; the phone went from `attempt N failed` / `event-reset` every 30 s to
+`recovery online, attempt 0`, with RPCs answering 200 (`conversation-reads`,
+`agent-tasks/list`, `agent-threads/branches`, 26–100 ms). Zero `event-reset` in the last
+100 connection lines. BRIDGE PASS 834 ms, REMOTE HOST PASS, 12/12 quality gates PASS.
+Bun tree: **641 MiB RSS / 567 MiB PSS** including the opencode 2.4.3 ACP child, against
+~1.5 GB total RSS the Electron logged for itself in the same period.
+
+**Running the Bun host with the real data** (what was used):
+
+```sh
+openbot-up stop          # kills the whole Electron group AND writes /run/openbot-up.manual-stop
+pgrep -af 'openbot\.real|openbot-hosted-server'   # must be empty
+setsid runuser -u openbot -- env HOME=/var/lib/openbot XDG_RUNTIME_DIR=/run/openbot-headless \
+  OPENBOT_HEADLESS_USER_DATA=/var/lib/openbot/.config/OpenBot \
+  OPENBOT_HEADLESS_CONTROL_DIR=/run/openbot-headless \
+  OPENBOT_HEADLESS_MODEL=opencode/deepseek-v4.1-flash-free \
+  bun run packages/server-headless/src/main.ts
+curl --unix-socket /run/openbot-headless/control.sock http://openbot/v1/status
+```
+
+Supervision for this process is still open (today it is a manual process; the app keeps
+working while it lives). Next step: teach `openbot-up` a `OPENBOT_SERVER=headless` mode so
+the same lifecycle commands supervise the Bun host instead of the Electron one.
+
 ## Non-goals for the first milestone
 
 - No Computer Use / GUI automation, desktop notifications, tray/dock, deep links or
