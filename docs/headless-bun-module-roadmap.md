@@ -582,6 +582,28 @@ transport-level. Inventory measured:
 - Capability surface at protocol 9: **98** capabilities served (the app at v10 receives
   the same set split into the v10 lists).
 
+### Milestone 10 (2026-12-01): the headless host becomes the default runtime
+
+The Bun host is now what the device boots. The Electron is opt-in.
+
+- **`openbot-start`** (every login shell) and the boot hook both call
+  `/usr/local/bin/openbot-headless start`; the Electron path is only taken with
+  `OPENBOT_SERVER=electron` or `openbot-up mode electron`.
+- **`openbot-up`** delegates `start|stop|restart|status|pid|is-active|logs` to the headless
+  controller when the runtime is headless, and gained `openbot-up mode [headless|electron]`.
+  `status --short` now answers `online 0.0.3-headless mode=headless pid=… account=… server=…`.
+  In headless mode `watch-running` reports busy so nothing resurrects the Electron watcher.
+- **`openbot-headless`** (chroot) owns the lifecycle: flock-safe start, adopt an already
+  running host, wait for the control socket, TERM the process group on stop, persistent
+  manual-stop marker in `/data/adb/openbot`, live tree metrics (RSS + 0.5 s CPU sample).
+  Measured: start online in 6 s, stop in 3 s, status 0.13 s.
+- **KSU module `OpenBot`** (`/data/adb/modules/OpenBot`, source in the `android` repo under
+  `modules/OpenBot`): WebUI in the OpenBot identity with power toggle + confirmation, RAM /
+  RSS / CPU / threads / swap / battery / temperature, account card, logs, autostart, and a
+  `service.sh` that starts the host at boot unless the owner turned it off. The controller
+  answers from Android's `/proc` even when the chroot is down. Zip for manual installs at
+  `/sdcard/Download/OpenBot-Headless-1.0.0.zip`.
+
 ## Non-goals for the first milestone
 
 - No Computer Use / GUI automation, desktop notifications, tray/dock, deep links or
