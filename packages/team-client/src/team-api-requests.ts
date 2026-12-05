@@ -67,6 +67,7 @@ import {
   type ReorderQueueInput,
   type RespondToApprovalInput,
   type RespondToBrowserTakeoverInput,
+  type RetryTurnInput,
   type Routine,
   type RoutineRunPlace,
   remoteBrowserSecretResponse,
@@ -104,6 +105,11 @@ import { AGENT_THREAD_PAGES_ROUTES } from "@openbot/contracts/team-protocol/agen
 import { AGENT_THREAD_READS_ROUTES } from "@openbot/contracts/team-protocol/agent-thread-reads-v1";
 import { AGENT_THREAD_REPLIES_ROUTES } from "@openbot/contracts/team-protocol/agent-thread-replies-v1";
 import { AGENT_THREADS_ROUTES } from "@openbot/contracts/team-protocol/agent-threads-v1";
+import {
+  ATTENTION_QUEUE_ROUTES,
+  type AttentionQueueSnapshot,
+  decodeAttentionQueueResponse,
+} from "@openbot/contracts/team-protocol/attention-queue-v1";
 import { BROWSER_SECRET_VAULT_ROUTES } from "@openbot/contracts/team-protocol/browser-secret-vault-v1";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
 import { CONTEXT_RESET_ROUTES } from "@openbot/contracts/team-protocol/context-reset-v1";
@@ -206,6 +212,24 @@ export const interruptAgentTurn = Effect.fn("TeamClient.interruptAgentTurn")(fun
   return yield* teamCall(() => request("POST", TEAM_API_ROUTES.agent.interrupt(agentId), ignoreResponse, { turnId }));
 });
 
+export const retryAgentTurn = Effect.fn("TeamClient.retryAgentTurn")(function* (
+  request: TeamApiRequest,
+  { agentId, turnId, model }: RetryTurnInput,
+): Effect.fn.Return<void, TeamRequestError> {
+  return yield* teamCall(() =>
+    model
+      ? request("POST", TEAM_API_ROUTES.agent.retryTurnOnModel(agentId), ignoreResponse, {
+          turnId,
+          model: {
+            provider: model.provider,
+            model: model.model,
+            ...(model.providerAccountId ? { providerAccountId: model.providerAccountId } : {}),
+          },
+        })
+      : request("POST", TEAM_API_ROUTES.agent.retryTurn(agentId), ignoreResponse, { turnId }),
+  );
+});
+
 export const cancelQueuedMessage = Effect.fn("TeamClient.cancelQueuedMessage")(function* (
   request: TeamApiRequest,
   { agentId, deliveryId }: CancelQueuedMessageInput,
@@ -274,6 +298,12 @@ export const listAgentTasks = Effect.fn("TeamClient.listAgentTasks")(function* (
   agentId: string,
 ): Effect.fn.Return<AgentTasksSnapshot, TeamRequestError> {
   return yield* teamCall(() => request("POST", AGENT_TASKS_ROUTES.list, decodeAgentTasks, { agentId }));
+});
+
+export const listAttentionQueue = Effect.fn("TeamClient.listAttentionQueue")(function* (
+  request: TeamApiRequest,
+): Effect.fn.Return<AttentionQueueSnapshot, TeamRequestError> {
+  return yield* teamCall(() => request("POST", ATTENTION_QUEUE_ROUTES.list, decodeAttentionQueueResponse, {}));
 });
 
 export const listArchivedAgentTasks = Effect.fn("TeamClient.listArchivedAgentTasks")(function* (

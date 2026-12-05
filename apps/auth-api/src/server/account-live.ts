@@ -1,4 +1,4 @@
-import type { AccountLiveTopic } from "@openbot/contracts/account-live";
+import type { AccountLiveFeature, AccountLiveTopic } from "@openbot/contracts/account-live";
 import { Effect } from "effect";
 import type { AccountAnalytics, AccountAnalyticsEvent, CreditActionEvent } from "./account-analytics";
 import type { AccountLive } from "./account-live-object";
@@ -20,10 +20,28 @@ export interface AccountLiveBindings {
   readonly ACCOUNT_LIVE?: DurableObjectNamespace<AccountLive>;
   readonly ACCOUNT_LIVE_MODE?: string;
   readonly ACCOUNT_LIVE_TICKETS?: string;
+  readonly ACCOUNT_LIVE_HOSTS?: string;
+  readonly ACCOUNT_LIVE_SIGN_IN_STATE?: string;
 }
 
 export function accountLiveTicketsOn(bindings: AccountLiveBindings): boolean {
   return bindings.ACCOUNT_LIVE_TICKETS?.trim() === "on";
+}
+
+export function accountLiveHostsOn(bindings: AccountLiveBindings): boolean {
+  return bindings.ACCOUNT_LIVE_HOSTS?.trim() === "on";
+}
+
+export function accountLiveSignInStateOn(bindings: AccountLiveBindings): boolean {
+  return bindings.ACCOUNT_LIVE_SIGN_IN_STATE?.trim() === "on";
+}
+
+export function accountLiveFeatures(bindings: AccountLiveBindings): AccountLiveFeature[] {
+  return [
+    ...(accountLiveTicketsOn(bindings) ? (["tickets"] as const) : []),
+    ...(accountLiveHostsOn(bindings) ? (["hosts"] as const) : []),
+    ...(accountLiveSignInStateOn(bindings) ? (["sign-in-requests"] as const) : []),
+  ];
 }
 
 interface AccountLiveChange {
@@ -33,6 +51,7 @@ interface AccountLiveChange {
 
 export interface AccountLiveStore {
   changed(changes: readonly AccountLiveChange[], bookmark: string | null): Effect.Effect<ReadonlySet<string>>;
+  signInRequests(userId: string): Effect.Effect<void>;
 }
 
 export function accountLiveNamespace(bindings: AccountLiveBindings): DurableObjectNamespace<AccountLive> | null {
@@ -67,6 +86,14 @@ function changedUser(
   );
 }
 
+function signInRequestsChanged(namespace: DurableObjectNamespace<AccountLive>, userId: string): Effect.Effect<void> {
+  return Effect.tryPromise(() => namespace.get(namespace.idFromName(userId)).signInRequests()).pipe(
+    Effect.timeout(ACCOUNT_LIVE_CHANGE_LIMIT),
+    Effect.asVoid,
+    Effect.catch(() => Effect.sync(() => console.error("Account live sign-in notice failed."))),
+  );
+}
+
 export function accountLiveStore(bindings: AccountLiveBindings): AccountLiveStore | null {
   const namespace = accountLiveNamespace(bindings);
   if (!namespace) return null;
@@ -77,6 +104,7 @@ export function accountLiveStore(bindings: AccountLiveBindings): AccountLiveStor
         ([userId, topics]) => changedUser(namespace, userId, [...topics], bookmark),
         { concurrency: ACCOUNT_LIVE_CHANGE_CONCURRENCY },
       ).pipe(Effect.map((delivered) => new Set(delivered.filter((userId) => userId !== null)))),
+    signInRequests: (userId) => signInRequestsChanged(namespace, userId),
   };
 }
 

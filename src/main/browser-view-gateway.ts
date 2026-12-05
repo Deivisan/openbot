@@ -36,6 +36,7 @@ import type { BrowserScreencastFrame } from "../backend/browser-cdp";
 import type { BrowserHost } from "../backend/browser-host";
 import { recordRestartActivity } from "../backend/restart-activity";
 import { RemoteWorkflowError, remoteDecode } from "./remote-service-effects";
+import { HttpError } from "./team-api/http-error";
 import { rawDataSize, rawDataText } from "./ws-raw-data";
 
 const requireModule = createRequire(import.meta.url);
@@ -45,6 +46,7 @@ const MAX_BUFFERED_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_FRAMES_IN_FLIGHT = 4;
 const HELD_FRAME_DEADLINE_MS = 1_000;
 const MAX_UNACKNOWLEDGED_FRAMES = 120;
+const MAX_REMEMBERED_FRAMES = 4096;
 const MAX_ACK_MESSAGE_BYTES = 128;
 const MAX_DIALOG_ANSWER_BYTES = 256;
 
@@ -147,7 +149,7 @@ export class BrowserViewGateway {
 
   createSession(input: { memberId: string; teamSessionId: string; tabId: string }): BrowserViewSessionResponse {
     if (this.#sessions.size >= (this.#options.maxSessions ?? MAX_SESSIONS)) {
-      throw new Error(sourceText("error.backend.browserViewLimit"));
+      throw new HttpError(429, sourceText("error.backend.browserViewLimit"));
     }
     const id = randomUUID().replaceAll("-", "");
     const session: ManagedViewSession = {
@@ -469,7 +471,7 @@ export class BrowserViewGateway {
     session.frameHeight = frame.height;
     if (session.rememberFrames) {
       session.frameSizes.set(frame.sequence, { width: frame.width, height: frame.height });
-      if (session.frameSizes.size > MAX_UNACKNOWLEDGED_FRAMES) {
+      if (session.frameSizes.size > MAX_REMEMBERED_FRAMES || framesInFlight(session) > MAX_UNACKNOWLEDGED_FRAMES) {
         this.#dispatch(this.#closeSession(session, "The live view fell too far behind."));
       }
     }

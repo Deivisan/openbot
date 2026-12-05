@@ -7,6 +7,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
+import type { HostLiveActivityResult } from "@openbot/contracts/account-live";
 import { isKeyOnlyProvider, isManagedRuntimeProvider } from "@openbot/contracts/agent-providers";
 import { leadingAddress } from "@openbot/contracts/chat-tag-references";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
@@ -43,6 +44,7 @@ import {
   latestTurnAnswer,
 } from "@openbot/contracts/ipc";
 import { decodeRecord, requiredString } from "@openbot/contracts/ipc-decoding";
+import type { LiveActivityRelayPush } from "@openbot/contracts/live-activity-relay";
 import { isValidSemver } from "@openbot/contracts/release-version";
 import { AGENT_TASKS_ROUTES } from "@openbot/contracts/team-protocol/agent-tasks-v1";
 import { CHANNEL_ROUTES } from "@openbot/contracts/team-protocol/channels-v1";
@@ -51,6 +53,7 @@ import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, redactSecrets, registerSecretValue, toLogValue } from "@openbot/logging";
 import { REMOTE_ACCOUNT_CHECK_INTERVAL_MS } from "@openbot/team-client";
 import { ACCOUNT_LIVE_CHECK_INTERVAL_MS } from "@openbot/team-client/account-live";
+import { agentEventRequestThread } from "@openbot/team-client/agent-notifications";
 import { installRemoteSyncProfileSink } from "@openbot/team-client/sync-profile";
 import { ANALYTICS_GENERATIONS, openPanelTransport, ReportQueue } from "@openbot/telemetry";
 import { fileReportStorage } from "@openbot/telemetry/node";
@@ -59,6 +62,7 @@ import { makeOpenBotSignalRepository } from "@openbot/whatsapp/signal-repository
 import { Effect, Fiber, ManagedRuntime, Schema } from "effect";
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   clipboard,
   desktopCapturer,
@@ -67,7 +71,6 @@ import {
   nativeImage,
   net,
   powerMonitor,
-  powerSaveBlocker,
   screen,
   session,
   shell,
@@ -91,9 +94,13 @@ import { AgentThreadStore } from "../backend/agent-threads/agent-thread-store";
 import { type BrowserAgentChat, BrowserHost } from "../backend/browser-host";
 import { BrowserProfileStore } from "../backend/browser-profiles/browser-profile-store";
 import { BrowserProxyStore } from "../backend/browser-profiles/browser-proxy-store";
+import { agentLaunchPath } from "../backend/cli";
+import { createConversationSearch } from "../backend/conversation-search";
 import { type CrmHandle, createCrm } from "../backend/crm/crm";
 import { CrmError } from "../backend/crm/crm-handle";
 import { stripeSource } from "../backend/crm/crm-stripe";
+import { DashboardRefresher, dashboardCommandEnvironment } from "../backend/dashboard-refresher";
+import { DASHBOARD_FILE, DashboardStore } from "../backend/dashboard-store";
 import { diskRestoreEnded, diskRestoring } from "../backend/disk-restore";
 import { runCauseEffect } from "../backend/effect-boundary";
 import { LIBRARY_FOLDERS_FILE, LibraryFoldersStore } from "../backend/library-folders-store";
@@ -168,6 +175,7 @@ import {
 } from "./agent-memory-limit-preference-store";
 import { AgentNotificationLevelStore, OWNER_NOTIFICATION_KEY } from "./agent-notification-level-store";
 import { AgentTemplateService } from "./agent-template-service";
+import { AgentTerminals } from "./agent-terminals";
 import { HostAnalytics } from "./analytics";
 import { readAnalyticsInstallId } from "./analytics-install-id";
 import { analyticsInventoryDayStore, collectAnalyticsInventory } from "./analytics-inventory";
@@ -175,7 +183,7 @@ import { catalogPluginSlug, isReportedMcpServerName, loadCatalogPluginServers } 
 import { AnalyticsPreferenceService } from "./analytics-preference-service";
 import { readAnalyticsPreference, saveAnalyticsDefault } from "./analytics-preference-store";
 import { providerAuthKind } from "./analytics-provider-auth";
-import { AppBehaviorService } from "./app-behavior-service";
+import { APP_BEHAVIOR_PREFERENCE_FILE, AppBehaviorService } from "./app-behavior-service";
 import { AppearanceService } from "./appearance-service";
 import { ApprovalAutomation, readApprovalAutomation } from "./approval-automation-store";
 import { AttachmentPreviews } from "./attachment-previews";
@@ -217,7 +225,7 @@ import {
 } from "./claude-user-setup-preference-store";
 import { ClientBrowserHub } from "./client-browser-hub";
 import { createComputerIdle } from "./computer-idle";
-import { ComputerUseDisplayAwake } from "./computer-use-display-awake";
+import { ComputerUseDisplayAwake, caffeinateDisplayHold } from "./computer-use-display-awake";
 import { ComputerUseHighlightController } from "./computer-use-highlight-window";
 import { applicationBundlePath, applicationIconName } from "./computer-use-permission-app";
 import { ComputerUsePermissionHelpWindowController } from "./computer-use-permission-help-window";
@@ -225,6 +233,7 @@ import {
   COMPUTER_USE_ACTION_MAX_AGE_MS,
   COMPUTER_USE_CURSOR_MAX_AGE_MS,
   chooseTarget,
+  chooseTargets,
   liveSession,
   pointerOnDesktop,
 } from "./computer-use-target-window";
@@ -244,8 +253,9 @@ import { type CustomAgentChanges, createCustomAgentChanges } from "./custom-agen
 import { CUSTOM_AGENTS_FILE, CustomAgentStore } from "./custom-agent-store";
 import { type CustomProviderChanges, createCustomProviderChanges } from "./custom-provider-changes";
 import { CustomProviderStore } from "./custom-provider-store";
+import { DashboardService } from "./dashboard-service";
 import { MCP_OAUTH_REDIRECT_URL } from "./deep-link-router";
-import { desktopShowsAgentEvent } from "./desktop-notifications";
+import { desktopRulesAgentEventLevel, desktopShowsAgentEvent } from "./desktop-notifications";
 import { DetachedBrowserWindow } from "./detached-browser-window";
 import { shouldAutoStartHost } from "./development-profile";
 import {
@@ -255,8 +265,11 @@ import {
   readDevelopmentHostEmail,
   startDevelopmentRemoteRole,
 } from "./development-remote-bootstrap";
+import { DOWNLOAD_URL } from "./download-url";
 import { performDynamicIslandCriticalAction } from "./dynamic-island-actions";
 import { DynamicIslandFailed, DynamicIslandWindowController, toDynamicIslandFailed } from "./dynamic-island-window";
+import type { EmailService } from "./email/email-operations";
+import { createEmailService } from "./email/email-service";
 import {
   createExternalLinkPreferenceStore,
   ExternalLinkOpener,
@@ -272,6 +285,11 @@ import { githubSkillSource } from "./github-skill-source";
 import { hermesRoot } from "./hermes-import-reader";
 import { HermesImportService } from "./hermes-import-service";
 import { HermesInstaller } from "./hermes-installer";
+import {
+  HostAgentLimitPreferenceStore,
+  type HostAgentLimitSetting,
+  hostAgentLimitSetting,
+} from "./host-agent-limit-preference-store";
 import { HostEventsRuntime } from "./host-events-runtime";
 import {
   agentWebhookRoutineWriter,
@@ -279,7 +297,7 @@ import {
   hostAgentWebhookKeys,
   type WebhookDeliveryReport,
 } from "./host-events-service";
-import { HostLiveConnection } from "./host-live-connection";
+import { HostLiveConnection, sendLiveActivityWithFallback } from "./host-live-connection";
 import { HostReleaseService, readInstallationMode } from "./host-release-service";
 import { HostService } from "./host-service";
 import { HostSignalHomeService, SIGNAL_HOME_PREFERENCE_FILE } from "./host-signal-home";
@@ -316,6 +334,7 @@ import {
   aboveAppsWindowKind,
   ozonePlatformArguments,
   setAboveAppsXWayland,
+  waylandLayerShellAvailable,
   x11OverlaysShow,
 } from "./linux-wayland-output";
 import { localRoutineFeedDocument } from "./local-routine-calendar";
@@ -340,8 +359,10 @@ import type { MacHapticFeedback } from "./mac-haptic-feedback";
 import { restartFromInstalledCopy } from "./mac-installed-copy";
 import { hidePanelFromWindowSwitchers } from "./mac-panel-activation";
 import { MAC_PERMISSION_URLS } from "./mac-permission-urls";
+import { stageSquirrelUpdate } from "./mac-squirrel-stage";
 import { MACHINE_ALERTS_PREFERENCE_FILE, MachineAlertMonitor, MachineAlertPreferenceStore } from "./machine-alerts";
 import { MachineMetricsSampler } from "./machine-metrics";
+import { MainStallStackCapture } from "./main-stall-stack";
 import {
   computerUseCoveringWindowIds,
   computerUseDesktopPoint,
@@ -394,6 +415,7 @@ import { NearWalletService } from "./near-wallet-service";
 import { NEAR_PASSKEY_WALLET_ORIGIN, NearOwnerSigning, nearPasskeyPageOrigin } from "./near-wallet-signing";
 import { NearWalletStore } from "./near-wallet-store";
 import { NotificationPreferenceStore } from "./notification-preference-store";
+import { NotificationRulesStore } from "./notification-rules-store";
 import { OnePasswordConnectorService } from "./onepassword-connector-service";
 import { OnePasswordConnectorStore } from "./onepassword-connector-store";
 import { EncryptedRecordStore } from "./password-managers/encrypted-record-store";
@@ -422,6 +444,7 @@ import { PushNotificationStore } from "./push-notification-store";
 import { DESKTOP_USE_MS } from "./push-notifications";
 import { ReferralDesktopService } from "./referral-service";
 import { RelayedMessagingInstalls } from "./relayed-messaging-installs";
+import { RelayedNearSignatures } from "./relayed-near-signatures";
 import { decodeQueuedMessageReceipt, decodeRemoteAgentTask } from "./remote-agent-decoding";
 import { RemoteChatContentPreferenceStore } from "./remote-chat-content-preference-store";
 import { RemoteConnectTrace } from "./remote-connect-trace";
@@ -460,6 +483,7 @@ import { ServerMode, type ServerModeEnvironment } from "./server-mode";
 import { ServerPersonalityPreferenceStore } from "./server-personality-preference-store";
 import { ServerSetupPage } from "./server-setup-page";
 import { SERVER_TIMEZONE_PREFERENCE_FILE, ServerTimezonePreferenceStore } from "./server-timezone-preference-store";
+import { SERVER_USAGE_PATH, ServerUsageReporter } from "./server-usage-reporter";
 import {
   configureApplicationProtocol,
   configureAttachmentProtocol,
@@ -469,7 +493,7 @@ import { readSetupState, writeSetupState } from "./setup-store";
 import { OWNER_PIN_KEY, SidebarPinStore } from "./sidebar-pin-store";
 import { SignInRelayClient } from "./sign-in-relay-client";
 import { agentPrintedLink, SignInRelayHost } from "./sign-in-relay-host";
-import { SignalIngress } from "./signal-ingress";
+import { type GitHubRouteIssue, SignalIngress } from "./signal-ingress";
 import { SkillLearningPreferenceStore } from "./skill-learning-preference-store";
 import { SkillMarketplaceService } from "./skill-marketplace-service";
 import { SLACK_DEV_CALLBACK_PATH, startSlackDevCallbackServer } from "./slack-dev-callback-server";
@@ -492,14 +516,17 @@ import {
   UPDATE_INSTALL_RECORD_FILE,
 } from "./update-install-guard";
 import { readUpdatePreference, UPDATE_PREFERENCE_FILE, writeUpdatePreference } from "./update-preference-store";
-import { checkRestartReadiness, type RestartReadiness } from "./update-readiness";
+import { checkRestartReadiness, type RestartReadiness, withoutOpenQuestions } from "./update-readiness";
 import {
   createDisabledUpdateAdapter,
   electronUpdaterCacheDirectory,
   isNixStoreInstall,
   loadElectronUpdater,
+  recordsInstallAttempts,
   supportsInstalledUpdates,
   type UpdateAdapter,
+  type UpdateInstallPreparation,
+  UpdateOperationFailure,
   UpdateService,
 } from "./update-service";
 import { listSiblingOpenBotInstances } from "./update-sibling-instances";
@@ -512,11 +539,15 @@ import {
   BARK_PLUS_MODEL_DIRECTORY,
   COHERE_TRANSCRIBE_MODEL_DIRECTORY,
   PARAKEET_MODEL_DIRECTORY,
+  PARAKEET_ULTRA_MODEL_DIRECTORY,
   PARAKEET_UNIFIED_MODEL_DIRECTORY,
+  QWEN3_ASR_MODEL_DIRECTORY,
   removeLegacyWhisperCache,
+  SENSE_VOICE_MODEL_DIRECTORY,
   SUPERTONIC_MODEL_DIRECTORY,
   VoiceOperationError,
   WHISPER_TURBO_MODEL_DIRECTORY,
+  ZIPFORMER_THAI_MODEL_DIRECTORY,
 } from "./voice-model-service";
 import { VoicePreferenceStore } from "./voice-preference-store";
 import { createVoiceServerPreferenceStore, VoiceServerService } from "./voice-server-service";
@@ -528,7 +559,9 @@ import { visibleWatchChannels, WatchRelayCommands } from "./watch-relay-commands
 import { createWatchRelayWantedStore, loadWatchRelayKey } from "./watch-relay-key";
 import { WatchRelayService } from "./watch-relay-service";
 import { WatchWidgetPushFailure, WatchWidgetPushService } from "./watch-widget-push";
+import { WEBHOOK_EVENT_FILES_DIRECTORY, webhookEventFiles } from "./webhook-event-files";
 import { WebhookRelay } from "./webhook-relay";
+import { windowsGpuChoiceAtStart, windowsGpuRelaunchArguments } from "./windows-gpu-recovery";
 import { WindowsTopmostKeeper } from "./windows-topmost-keeper";
 import { createWorkflowFileExporter, type WorkflowFileExporter } from "./workflow-file-export";
 import { WorkflowFoldersService } from "./workflow-folders-service";
@@ -536,6 +569,7 @@ import { sizeWorkflowPicture } from "./workflow-picture-size";
 
 const logger = createOpenBotLogger("application-services");
 const SETUP_FILE = "openbot-setup-v2.json";
+const SHARED_COMPUTER_USE_HIGHLIGHT_ID = "shared";
 const ANALYTICS_PREFERENCE_FILE = "openbot-analytics-preference-v1.json";
 const ANALYTICS_INVENTORY_FILE = "openbot-analytics-inventory-v1.json";
 const ANALYTICS_INSTALL_ID_FILE = "openbot-analytics-install-id-v1.json";
@@ -558,8 +592,10 @@ const BROWSING_MEMORY_PREFERENCE_FILE = "openbot-browsing-memory-v1.json";
 const REMOTE_CHAT_CONTENT_PREFERENCE_FILE = "openbot-remote-chat-content-v1.json";
 const USER_BROWSING_FILE = "openbot-browsing-steps-v1.json";
 const AGENT_NOTIFICATION_LEVELS_FILE = "openbot-agent-notification-levels-v1.json";
+const NOTIFICATION_RULES_FILE = "openbot-notification-rules-v1.json";
 const SIDEBAR_PINS_FILE = "openbot-sidebar-pins-v1.json";
 const HOST_TURN_LIMITS_PREFERENCE_FILE = "openbot-host-turn-limits-v1.json";
+const HOST_AGENT_LIMIT_PREFERENCE_FILE = "openbot-host-agent-limit-v1.json";
 const SERVER_PERSONALITY_PREFERENCE_FILE = "openbot-server-personality-v1.json";
 const PROMPT_CACHE_TTL_PREFERENCE_FILE = "openbot-prompt-cache-ttl-v1.json";
 const CLAUDE_USER_SETUP_PREFERENCE_FILE = "openbot-claude-user-setup-v1.json";
@@ -574,7 +610,6 @@ const REMOTE_SESSION_REUSE_PREFERENCE_FILE = "openbot-remote-session-reuse-prefe
 const EXTERNAL_LINK_PREFERENCE_FILE = "openbot-external-link-preference-v1.json";
 const REMOTE_NETWORK_ROUTE_PREFERENCE_FILE = "openbot-remote-network-route-v1.json";
 const REMOTE_CONTROL_POLICY_FILE = "openbot-remote-control-policy-v1.json";
-const APP_BEHAVIOR_PREFERENCE_FILE = "openbot-app-behavior-preference-v1.json";
 const DYNAMIC_ISLAND_PREFERENCE_FILE = "openbot-dynamic-island-preference-v1.json";
 const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 const SIDEBAR_LAYOUT_FILE = "openbot-sidebar-layout-v1.json";
@@ -602,6 +637,7 @@ const PACKAGED_BUNDLE_IDENTIFIER = "app.openbot.desktop";
 const DEVELOPMENT_BUNDLE_IDENTIFIER = "com.github.Electron";
 
 const TEARDOWN_ORDER = {
+  mainStallStack: 8.5,
   resourceMonitor: 9,
   startupTiming: 9.5,
   requiredUpdate: 9.8,
@@ -618,6 +654,7 @@ const TEARDOWN_ORDER = {
   computerUsePermissionHelp: 19,
   dynamicIsland: 20,
   agentDock: 20.5,
+  agentTerminals: 20.75,
   machineAlerts: 21,
   themePalettes: 22,
   providerAccountsHost: 27,
@@ -651,6 +688,8 @@ const TEARDOWN_ORDER = {
   routineFlows: 103,
   workflows: 103.5,
   crm: 103.75,
+  email: 103.8,
+  dashboardRefresh: 103.9,
   routineFeed: 104,
   mcpOAuthRedirect: 105,
   onePasswordConnector: 106,
@@ -666,11 +705,13 @@ const TEARDOWN_ORDER = {
   cuaDriver: 110.5,
   mcpOAuth: 111,
   analytics: 112,
+  serverUsage: 113,
   centralAuth: 115,
   trace: 120,
   providerLog: 121,
   agentLog: 122,
   accountLog: 123,
+  conversationSearch: 129,
   database: 130,
 } as const;
 
@@ -700,7 +741,7 @@ export interface ApplicationServiceContext {
   forwardVoiceServerSettings: (settings: VoiceServerSettings | null) => void;
   forwardWorkflowNotice: (notice: WorkflowNotice) => void;
   forwardAccountCreditsChanged: () => void;
-  prepareForUpdateInstall: () => Promise<void>;
+  prepareForUpdateInstall: (install: UpdateInstallPreparation) => Promise<void>;
   quitting: () => boolean;
 }
 
@@ -710,8 +751,10 @@ export interface ApplicationServices {
   workflowFiles: WorkflowFileExporter;
   workflowGitHub: WorkflowGitHubDirectory;
   crm: CrmHandle;
+  email: EmailService;
   routineResults: RoutineResultsHandle;
   providerRuntimes: ProviderRuntimeManager;
+  closeDatabase: () => void;
   providerCredentials: ProviderCredentialStore;
   messaging: MessagingService;
   teamWebRtcBridge: TeamWebRtcBridge;
@@ -719,6 +762,8 @@ export interface ApplicationServices {
   signInRelayClient: SignInRelayClient;
   localSignInPages: LocalSignInPages;
   relayedMessagingInstalls: RelayedMessagingInstalls;
+  relayedNearSignatures: RelayedNearSignatures;
+  nearSigningPageOrigin: string;
   githubConnector: GitHubConnectorService;
   linkAccount: LinkAccountService;
   nearWallet: NearWalletService;
@@ -729,6 +774,7 @@ export interface ApplicationServices {
   mailbox: MailboxStore;
   storageUsage: StorageUsageService;
   libraryFoldersService: LibraryFoldersService;
+  dashboardService: DashboardService;
   workflowFoldersService: WorkflowFoldersService;
   browser: BrowserHost;
   browserPictureInPicture: BrowserPictureInPicture;
@@ -768,6 +814,7 @@ export interface ApplicationServices {
   browsingMemory: BrowsingMemoryPreferenceStore;
   remoteChatContent: RemoteChatContentPreferenceStore;
   agentNotificationLevels: AgentNotificationLevelStore;
+  notificationRules: NotificationRulesStore;
   sidebarPins: SidebarPinStore;
   agentAccess: AgentAccessStore;
   mcpAccess: McpAccessControl;
@@ -775,6 +822,7 @@ export interface ApplicationServices {
   serverTimezone: ServerTimezonePreferenceStore;
   hostSignalHome: HostSignalHomeService;
   hostTurnLimits: HostTurnLimitsPreferenceStore;
+  hostAgentLimit: HostAgentLimitSetting;
   serverPersonality: ServerPersonalityPreferenceStore;
   promptCacheTtl: PromptCacheTtlPreferenceStore;
   claudeUserSetup: ClaudeUserSetupControl;
@@ -829,6 +877,7 @@ export interface ApplicationServices {
   voiceServer: VoiceServerService;
   dynamicIsland: DynamicIslandWindowController;
   agentDock: AgentDockWindowController;
+  agentTerminals: AgentTerminals;
   cuaDriver: CuaDriverRuntime;
   computerUseHighlight: ComputerUseHighlightController;
   computerUsePermissionHelp: ComputerUsePermissionHelpWindowController;
@@ -857,7 +906,7 @@ interface MessagingServicesContext {
   service: AgentService;
   sidebarLayout: SidebarLayoutStore;
   readHostId: () => string | null;
-  issueGitHubRoute: (hostId: string) => Effect.Effect<string, RemoteWorkflowError>;
+  issueGitHubRoute: (hostId: string) => Effect.Effect<GitHubRouteIssue, RemoteWorkflowError>;
   openLink: (url: string) => Promise<void>;
 }
 
@@ -887,9 +936,7 @@ async function createMessagingServices({
   );
   const messagingCredentialLoadError = await Effect.runPromise(messagingCredentials.load());
   if (messagingCredentialLoadError)
-    logger.warn(
-      `OpenBot could not read the messaging token file (${messagingCredentialLoadError.name}). It was left unchanged.`,
-    );
+    logger.warn(`OpenBot could not read all of the messaging token file (${messagingCredentialLoadError.name}).`);
   const signalIngress = new SignalIngress({
     hostId: readHostId,
     signedIn: () => {
@@ -1326,17 +1373,24 @@ export async function createApplicationServices({
     join(app.getPath("userData"), AGENT_DEFAULTS_PREFERENCE_FILE),
   );
   await runCauseEffect(agentDefaults.load());
+  const hostAgentLimitPreference = new HostAgentLimitPreferenceStore(
+    join(app.getPath("userData"), HOST_AGENT_LIMIT_PREFERENCE_FILE),
+  );
+  await runCauseEffect(hostAgentLimitPreference.load());
   const store = new AgentStore(
     app.getPath("userData"),
     homedir(),
     new OpenBotDatabase(app.getPath("userData"), checkDatabaseIntegrityInHost),
     () => agentDefaults.get(),
     localServerChild?.agentRoot,
+    () => hostAgentLimitPreference.agentLimit(),
   );
+  const hostAgentLimit = hostAgentLimitSetting(hostAgentLimitPreference, () => store.agentCount());
   performance.mark("openbot:services.pre-store");
   await runCauseEffect(store.initialize());
   performance.mark("openbot:services.store");
-  teardown.push(TEARDOWN_ORDER.database, "the database", () => store.database.close(), { afterAbandonedSteps: true });
+  const closeDatabase = () => store.database.close();
+  teardown.push(TEARDOWN_ORDER.database, "the database", closeDatabase, { afterAbandonedSteps: true });
   const managedSkills = new ManagedSkillService(
     app.isPackaged
       ? join(process.resourcesPath, "managed-skills", "openbot-site-hosting", "SKILL.md")
@@ -1399,6 +1453,17 @@ export async function createApplicationServices({
   await runCauseEffect(sidebarLayout.initialize());
   const libraryFolders = new LibraryFoldersStore(join(app.getPath("userData"), LIBRARY_FOLDERS_FILE));
   await runCauseEffect(libraryFolders.initialize());
+  const dashboard = new DashboardStore(join(app.getPath("userData"), DASHBOARD_FILE));
+  await runCauseEffect(dashboard.initialize());
+  const dashboardRefresher = new DashboardRefresher({
+    store: dashboard,
+    context: (agentId) =>
+      agentLaunchPath().pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.map((path) => ({ cwd: store.get(agentId)?.workspacePath, env: dashboardCommandEnvironment(path) })),
+      ),
+  });
+  const dashboardService = new DashboardService({ store: dashboard, refresher: dashboardRefresher });
   const workflowFolders = new WorkflowFoldersStore(join(app.getPath("userData"), WORKFLOW_FOLDERS_FILE));
   await runCauseEffect(workflowFolders.initialize());
   const mailbox = new MailboxStore(app.getPath("userData"), store.sharedRoot, store.database);
@@ -1429,7 +1494,7 @@ export async function createApplicationServices({
   const cpuLimitModule = app.isPackaged
     ? join(process.resourcesPath, "agent-runtime", "cpu-limit.cjs")
     : resolve(__dirname, "../../resources/agent-runtime/cpu-limit.cjs");
-  const certificateEnvironment = await Effect.runPromise(
+  const certificateEnvironment: { SSL_CERT_FILE?: string } = await Effect.runPromise(
     agentCertificateEnvironment(join(app.getPath("userData"), AGENT_CERTIFICATES_FILE)).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -1576,6 +1641,10 @@ export async function createApplicationServices({
   const agentNotificationLevels = new AgentNotificationLevelStore(
     join(app.getPath("userData"), AGENT_NOTIFICATION_LEVELS_FILE),
   );
+  const notificationRules = new NotificationRulesStore(
+    join(app.getPath("userData"), NOTIFICATION_RULES_FILE),
+    agentNotificationLevels,
+  );
   const sidebarPins = new SidebarPinStore(join(app.getPath("userData"), SIDEBAR_PINS_FILE));
   const skillLearning = new SkillLearningPreferenceStore(join(app.getPath("userData"), SKILL_LEARNING_PREFERENCE_FILE));
   const serverAudit = new ServerAuditStore(join(app.getPath("userData"), SERVER_AUDIT_FILE));
@@ -1649,6 +1718,8 @@ export async function createApplicationServices({
     menuBar: process.platform === "darwin",
     offersKeepAwake: process.platform !== "linux" && !hostedServer && !serverModeEnvironment && !localServerChild,
     offersQuitGuard: process.platform === "darwin" && !hostedServer && !serverModeEnvironment && !localServerChild,
+    offersGpuChoice: process.platform === "win32" && !hostedServer && !serverModeEnvironment && !localServerChild,
+    useGpuAtStart: windowsGpuChoiceAtStart,
   });
   const loadPreferences = Effect.all(
     [
@@ -1659,6 +1730,7 @@ export async function createApplicationServices({
       busyMessageMode.load(),
       agentMemoryLimit.load(),
       agentNotificationLevels.load(),
+      notificationRules.load(),
       sidebarPins.load(),
       memoryReview.load(),
       skillLearning.load(),
@@ -1920,6 +1992,9 @@ export async function createApplicationServices({
   await Effect.runPromise(linkAccount.load());
   teardown.push(TEARDOWN_ORDER.linkAccount, "the Link account", () => Effect.runPromise(linkAccount.dispose()));
   const nearHost: { serverId: () => string | null } = { serverId: () => null };
+  const nearSigningPageOrigin = app.isPackaged
+    ? NEAR_PASSKEY_WALLET_ORIGIN
+    : nearPasskeyPageOrigin(process.env.OPENBOT_DEV_NEAR_SIGNING_ORIGIN || centralAuthApiUrl());
   const nearWallet = new NearWalletService({
     gateway: createNearIntentsGateway({
       auth: centralAuth,
@@ -1928,9 +2003,7 @@ export async function createApplicationServices({
     }),
     store: new NearWalletStore(join(app.getPath("userData"), NEAR_WALLET_FILE), secretCipher),
     signing: new NearOwnerSigning({
-      pageOrigin: app.isPackaged
-        ? NEAR_PASSKEY_WALLET_ORIGIN
-        : nearPasskeyPageOrigin(process.env.OPENBOT_DEV_NEAR_SIGNING_ORIGIN || centralAuthApiUrl()),
+      pageOrigin: nearSigningPageOrigin,
       openExternal: openLink,
       loopback: !app.isPackaged,
     }),
@@ -1944,6 +2017,7 @@ export async function createApplicationServices({
   const bitwardenCliTarget = runtimeTarget(process.platform, process.arch);
   const bitwardenDataDirectory = join(app.getPath("userData"), "provider-state", "bitwarden-host");
   const bitwardenConnector = new BitwardenConnectorService({
+    ...(certificateEnvironment.SSL_CERT_FILE ? { systemCertificatesFile: certificateEnvironment.SSL_CERT_FILE } : {}),
     host: {
       store: new BitwardenConnectorStore(join(app.getPath("userData"), BITWARDEN_CONNECTOR_FILE), secretCipher),
       dataDirectory: bitwardenDataDirectory,
@@ -2046,6 +2120,15 @@ export async function createApplicationServices({
     process.platform === "linux" &&
     !cuaDriverDrivesWayland(process.platform) &&
     !hasSeparateAgentDisplay(process.platform);
+  const agentsShareDisplay = !hasSeparateAgentDisplay(process.platform);
+  const drawsComputerUseHighlight = agentsShareDisplay && (process.platform !== "linux" || x11OverlaysShow());
+  const cuaDriverDrawsCursor =
+    agentsShareDisplay &&
+    !drawsComputerUseHighlight &&
+    cuaDriverDrivesWayland(process.platform) &&
+    isSupportedCuaDriverTarget(process.platform, process.arch) &&
+    (await Effect.runPromise(waylandLayerShellAvailable(process.env)));
+  const computerUseCursorShows = drawsComputerUseHighlight || cuaDriverDrawsCursor;
   const cuaDriver = new CuaDriverRuntime({
     actionTap: new CuaDriverActionTap(Date.now, undefined, compactScreenshot, computerUseForegroundInput),
     executable: await Effect.runPromise(resolveCuaDriverExecutable()),
@@ -2064,9 +2147,11 @@ export async function createApplicationServices({
         runtimeDirectory: process.env.XDG_RUNTIME_DIR ?? null,
       }),
     ),
+    stateDirectory: join(app.getPath("userData"), "cua-driver-home"),
     supported: isSupportedCuaDriverTarget(process.platform, process.arch),
     hostBundleId: app.isPackaged ? PACKAGED_BUNDLE_IDENTIFIER : DEVELOPMENT_BUNDLE_IDENTIFIER,
     platform: process.platform,
+    drawsCursor: cuaDriverDrawsCursor,
     onDiagnostic: (message) => {
       Effect.runFork(appendRemoteDiagnosticLog(join(app.getPath("userData"), "logs", "remote"), "cua-driver", message));
     },
@@ -2075,53 +2160,68 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.cuaDriver, "the Computer Use driver", () => runCauseEffect(cuaDriver.stop()));
   const computerUseDisplayAwake = new ComputerUseDisplayAwake({
     turnRunning: () => service.earliestRunningTurnStartedAt() !== null,
-    start: () => powerSaveBlocker.start("prevent-display-sleep"),
-    stop: (id) => powerSaveBlocker.stop(id),
+    hold: caffeinateDisplayHold((error) =>
+      logger.warn("The Computer Use display hold did not start.", toLogValue(error)),
+    ),
   });
   if (process.platform === "darwin") cuaDriver.onToolCall(() => computerUseDisplayAwake.noteToolCall());
   teardown.push(TEARDOWN_ORDER.cuaDriver, "the Computer Use display hold", () => computerUseDisplayAwake.release());
   const computerUseReads = new CuaDriverDaemonClient(() =>
     cuaDriver.mcpServerForProviders() ? cuaDriver.socketPath() : null,
   );
-  let computerUseWindows: unknown = null;
   const computerUseHighlight = new ComputerUseHighlightController({
     createWindow: createComputerUseHighlightWindow,
     loadWindow: loadComputerUseHighlightRenderer,
     place: sendComputerUseHighlightPlacement,
     displays: computerUseDisplays,
     idle: () => service.earliestRunningTurnStartedAt() === null,
-    readPointer: () => {
-      const pointer = cuaDriver.lastPointer(COMPUTER_USE_CURSOR_MAX_AGE_MS);
-      const point = pointer ? pointerOnDesktop(pointer, computerUseWindows) : null;
-      return point ? computerUseDesktopPoint(point) : null;
-    },
-    readTarget: (previous) =>
+    readTargets: (previous) =>
       Effect.gen(function* () {
-        if (!cuaDriver.mcpServerForProviders()) return null;
+        if (!cuaDriver.mcpServerForProviders()) return [];
         const turnStartedAt = service.earliestRunningTurnStartedAt();
-        if (turnStartedAt === null) return null;
+        if (turnStartedAt === null) return [];
+        const sessions = cuaDriver.computerUseSessions();
+        if (sessions.length > 0) {
+          const windows = yield* computerUseReads.listWindows();
+          return chooseTargets({
+            windows,
+            sessions,
+            ownPid: process.pid,
+            ownCoveringWindowIds: computerUseCoveringWindowIds(),
+            previous,
+            toDesktop: computerUseDesktopRect,
+            now: Date.now(),
+          }).map(({ agentId, target, pointer }) => ({
+            id: agentId,
+            target,
+            cursor: pointer ? computerUseDesktopPoint(pointer) : null,
+          }));
+        }
         const session = liveSession(yield* computerUseReads.sessions(), (Date.now() - turnStartedAt) / 1000);
-        if (!session) return null;
+        if (!session) return [];
         const windows = yield* computerUseReads.listWindows();
-        computerUseWindows = windows;
-        const action = cuaDriver.lastAction(COMPUTER_USE_ACTION_MAX_AGE_MS);
-        return chooseTarget({
+        const target = chooseTarget({
           windows,
           session,
-          action,
+          action: cuaDriver.lastAction(COMPUTER_USE_ACTION_MAX_AGE_MS),
           ownPid: process.pid,
           ownCoveringWindowIds: computerUseCoveringWindowIds(),
-          previous,
+          previous: previous.get(SHARED_COMPUTER_USE_HIGHLIGHT_ID) ?? null,
+          pointer: cuaDriver.lastPointer(COMPUTER_USE_ACTION_MAX_AGE_MS),
           toDesktop: computerUseDesktopRect,
         });
+        if (!target) return [];
+        const pointer = cuaDriver.lastPointer(COMPUTER_USE_CURSOR_MAX_AGE_MS);
+        const point = pointer ? pointerOnDesktop(pointer, windows) : null;
+        return [
+          { id: SHARED_COMPUTER_USE_HIGHLIGHT_ID, target, cursor: point ? computerUseDesktopPoint(point) : null },
+        ];
       }),
   });
   teardown.push(TEARDOWN_ORDER.computerUseHighlight, "the Computer Use highlight", async () => {
     computerUseHighlight.destroy();
     await Effect.runPromise(computerUseReads.close());
   });
-  const agentsShareDisplay = !hasSeparateAgentDisplay(process.platform);
-  const drawsComputerUseHighlight = agentsShareDisplay && (process.platform !== "linux" || x11OverlaysShow());
   const computerUsePermissionHelp = new ComputerUsePermissionHelpWindowController({
     createWindow: () =>
       createComputerUsePermissionHelpWindow(language.translate, () => localeDirection(language.locale)),
@@ -2218,16 +2318,27 @@ export async function createApplicationServices({
     agents: () => service.listAgents(),
   });
   let hostedStorageGb: number | null = null;
+  const conversationSearch = await Effect.runPromise(
+    createConversationSearch({
+      database: store.database,
+      workerPath: join(__dirname, "conversation-search-worker.js"),
+    }),
+  );
+  teardown.push(TEARDOWN_ORDER.conversationSearch, "the conversation search worker", () =>
+    Effect.runPromise(conversationSearch.close()),
+  );
   const service: AgentService = new AgentService({
     store,
     mailbox,
     browser,
     usageReportWorkerPath: join(__dirname, "usage-report-worker.js"),
+    conversationSearch,
     finishCheck: true,
     cacheExpiryCompaction: () => cacheExpiryCompaction.get().enabled,
     mediaApprovalCredits: () => mediaApprovalCredits.get(),
     creditAsks,
     visualPreview: new ChatVisualPreviewer(),
+    remoteChatContent: () => remoteChatContent.get().enabled,
     avatarDecoder: (bytes) => !nativeImage.createFromBuffer(Buffer.from(bytes)).isEmpty(),
     setCommitCoAuthor: (enabled) => agentDefaultsSettings.update({ commitCoAuthor: enabled }),
     clearPictureBackground: (bytes) => {
@@ -2274,6 +2385,7 @@ export async function createApplicationServices({
     }),
     serverClaims: {
       signedIn: () => centralAuth.getState().status === "signed_in",
+      signInFromTerminal: Boolean(serverModeEnvironment) && !hostedServer,
       create: () => hostedServers.createServerClaim().pipe(toToolOperationFailed),
     },
     marketplaceAppServer: (appId) => {
@@ -2310,7 +2422,7 @@ export async function createApplicationServices({
     hostMemory,
     hostTurnLimits,
     hostedStorageGb: () => hostedStorageGb,
-    agentCursorDrawn: drawsComputerUseHighlight,
+    agentCursorDrawn: computerUseCursorShows,
     computerUseOnWayland: agentsShareDisplay && cuaDriverDrivesWayland(process.platform),
     computerUseInputRefused: () => agentsShareDisplay && cuaDriver.waylandInputRefused(),
     computerUseForegroundInput,
@@ -2350,6 +2462,7 @@ export async function createApplicationServices({
     },
     sidebarLayout,
     libraryFolders: libraryFoldersService.forAgents(),
+    dashboard: dashboardService.forAgents(),
     preferredModel: setupState.preferredModel,
     developmentDefaults: appVariant === "dev",
     credentials: {
@@ -2378,7 +2491,7 @@ export async function createApplicationServices({
         ...githubConnector.agentEnvironment(inherited, gitConfig),
       }),
     },
-    computerUseMcpServer: () => cuaDriver.mcpServerForProviders(),
+    computerUseMcpServer: (agentId) => cuaDriver.mcpServerForProviders(agentId),
     githubConnector: {
       mcpServer: () => githubConnector.mcpServer(),
       mcpAuthorization: () => githubConnector.mcpAuthorization().pipe(toMcpGatewayFailed),
@@ -2395,6 +2508,7 @@ export async function createApplicationServices({
     agentApiKeys,
     localSkillTools: () => localSkillTools(skills),
     browserProfiles: () => agentBrowserProfiles,
+    agentFolders: () => agentFolders,
     clientBrowser,
     crm: () => crmHandle,
     crmAgentVisibleToMembers: (agentId) => host.agentVisibleToMembers(agentId),
@@ -2445,6 +2559,16 @@ export async function createApplicationServices({
     tables,
   });
   teardown.push(TEARDOWN_ORDER.service, "the agent service", () => runCauseEffect(service.stop()));
+  const agentTerminals = new AgentTerminals({
+    agents: () => service.listAgents(),
+    platform: process.platform,
+    environment: process.env,
+    sendOutput: (output) => sendToRenderer(windows.getMainWindow(), IPC_ENDPOINTS.terminal.output, output),
+    sendExit: (exit) => sendToRenderer(windows.getMainWindow(), IPC_ENDPOINTS.terminal.exit, exit),
+  });
+  teardown.push(TEARDOWN_ORDER.agentTerminals, "the agent terminals", () =>
+    Effect.runPromise(agentTerminals.dispose()),
+  );
   serverPersonality.onChange(() => service.responseStyleChanged());
   hostTurnLimits.onChange(() => service.turnLimitsChanged());
   let skillRevision = skillLearning.get().mode === "automatic";
@@ -2479,7 +2603,7 @@ export async function createApplicationServices({
     providerStatuses: () => service.getStatus().providers ?? [],
     listRoutines: (agentId) => service.listRoutines(agentId),
     runRoutine: (input) => service.runRoutineFromAutomation(input),
-    sendMessage: (input) => service.sendMessage(input),
+    sendMessage: (input) => service.sendQueuedMessage(input),
     getLocalAttention: (agentId) => service.getLocalAttention(agentId),
     respondToLocalAttention: (agentId, input) => service.respondToLocalAttention(agentId, input),
     delivery: (deliveryId) => mailbox.getDelivery(deliveryId)?.delivery ?? null,
@@ -2628,6 +2752,13 @@ export async function createApplicationServices({
   });
   service.armRoutines();
   vault.onChanged(() => service.notifyVaultChanged());
+  let sentNearStatus = "";
+  nearWallet.onChanged((status) => {
+    const next = JSON.stringify(status);
+    if (next === sentNearStatus) return;
+    sentNearStatus = next;
+    service.notifyNearWalletChanged();
+  });
   vault.onChanged(() => void Effect.runPromise(agentApiKeys.syncVault().pipe(Effect.ignore)));
   service.messaging.setMentionHandler((mention) =>
     workflowRuntime.receiveDiscord(mention).pipe(
@@ -2709,6 +2840,24 @@ export async function createApplicationServices({
     crmHandle = null;
     return Effect.runPromise(crm.close());
   });
+  const email = createEmailService({
+    directory: app.getPath("userData"),
+    cipher: secretCipher,
+    onChanged: () => service.notifyEmailChanged(),
+    onTemplatesChanged: () => service.notifyEmailTemplatesChanged(),
+    onSyncChanged: (accounts) => service.notifyEmailSyncChanged(accounts),
+    generateText: (request) =>
+      service.generateWorkflowText({ ...request, effort: null, images: [], light: true }).pipe(
+        Effect.mapError((failure) => ({
+          message: failure.cause instanceof Error ? failure.cause.message : sourceText("error.workflow.modelFailed"),
+        })),
+      ),
+    drafts: {
+      read: (id) => mailbox.draftFile(id),
+      discard: (ids) => Effect.forEach(ids, (id) => Effect.ignore(mailbox.discardDraft(id)), { discard: true }),
+    },
+  });
+  teardown.push(TEARDOWN_ORDER.email, "the email service", () => email.dispose());
   const routineResultRuntime = await Effect.runPromise(
     createRoutineResults({
       store: new RoutineResultStore(store.database),
@@ -2792,8 +2941,14 @@ export async function createApplicationServices({
     ),
   );
   service.on("event", (event) => {
-    if (event.type === "turn-started") startComputerUseHighlight();
-    if (event.type === "turn-completed" && !event.continues) computerUseDisplayAwake.turnEnded();
+    if (event.type === "turn-started") {
+      cuaDriver.agentTurnStarted(event.agentId, event.threadId);
+      startComputerUseHighlight();
+    }
+    if (event.type === "turn-completed" && !event.continues) {
+      computerUseDisplayAwake.turnEnded();
+      cuaDriver.agentTurnEnded(event.agentId, event.threadId);
+    }
   });
   if (!setupState.completed || service.enabledMcpServers().length > 0)
     Effect.runFork(providerRuntimes.ensureToolRuntimes());
@@ -2801,7 +2956,14 @@ export async function createApplicationServices({
   await runCauseEffect(sidebarLayout.reconcileAgents(service.sidebarChatIds()));
   libraryFolders.onChanged(() => service.notifyLibraryFoldersChanged());
   workflowFolders.onChanged(() => service.notifyWorkflowFoldersChanged());
-  await runCauseEffect(libraryFolders.reconcileAgents(new Set(service.listAgents().map((agent) => agent.id))));
+  dashboard.onChanged(() => service.notifyDashboardChanged(dashboard.cardCount()));
+  const livingAgentIds = new Set(service.listAgents().map((agent) => agent.id));
+  await runCauseEffect(libraryFolders.reconcileAgents(livingAgentIds));
+  await runCauseEffect(dashboard.reconcileAgents(livingAgentIds));
+  dashboardRefresher.start();
+  teardown.push(TEARDOWN_ORDER.dashboardRefresh, "the Dashboard updates", () =>
+    Effect.runPromise(dashboardRefresher.dispose()),
+  );
   await runCauseEffect(
     libraryFolders.reconcileFiles(new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id))),
   );
@@ -2912,6 +3074,8 @@ export async function createApplicationServices({
     return state.status === "signed_in" ? state.user.id : null;
   };
   let reportWebhookDelivery: ((report: WebhookDeliveryReport) => void) | null = null;
+  const webhookFiles = webhookEventFiles(join(app.getPath("userData"), WEBHOOK_EVENT_FILES_DIRECTORY));
+  void Effect.runPromise(webhookFiles.sweep());
   const events = new HostEventsService({
     routines: service.routineRecords,
     agentKeys: hostAgentWebhookKeys(
@@ -2924,6 +3088,7 @@ export async function createApplicationServices({
     },
     cipher: secretCipher,
     relay: webhookRelay,
+    eventFiles: webhookFiles,
     accountPrincipal: webhookPrincipal,
     onDelivery: (report) => reportWebhookDelivery?.(report),
   });
@@ -3110,6 +3275,7 @@ export async function createApplicationServices({
   const hermesImport = new HermesImportService(
     {
       listAgents: () => service.listAgents(),
+      agentLimit: () => service.agentLimit(),
       createAgentProfile: (input) => service.createAgentProfile(input),
       updateAgent: (input) => service.updateAgent(input),
       deleteAgent: (agentId) => service.deleteAgent(agentId),
@@ -3311,7 +3477,7 @@ export async function createApplicationServices({
     cancelMcpSignInPage: (state) => mcpOAuth.cancelSignInPage(state),
     printedLink: (agentId, url) =>
       agentPrintedLink(
-        service.searchConversationMessages(url, agentId, undefined, 20).results.map(({ message }) => message),
+        store.database.searchConversationMessages(url, agentId, undefined, 20).results.map(({ message }) => message),
         url,
         Date.now(),
       ),
@@ -3341,7 +3507,7 @@ export async function createApplicationServices({
   const computerIdle = createComputerIdle(
     (contents) =>
       windows.getMainWindow()?.webContents === contents ||
-      windows.getChatWindows().some((chat) => chat.webContents === contents),
+      windows.getSecondaryWindows().some((secondary) => secondary.webContents === contents),
   );
   const localServerMembers = new LocalServerMembers(() => process.stdout.write(formatLocalServerMembersRequest()));
   const mcpAccess: McpAccessControl = {
@@ -3390,8 +3556,39 @@ export async function createApplicationServices({
         (value) => value,
       ),
   });
+  const serverUsage = runsAsServer
+    ? new ServerUsageReporter({
+        path: join(app.getPath("userData"), "server-usage.json"),
+        analyticsOn: analyticsPreference.enabled,
+        canSend: () => resolveHostOwner() !== null && Boolean(teamStore.getIdentity()?.serverId),
+        send: (report) =>
+          centralAuth.requestAuthorized(
+            SERVER_USAGE_PATH,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ serverId: teamStore.getIdentity()?.serverId, ...report }),
+            },
+            (value) => value,
+          ),
+      })
+    : null;
+  if (serverUsage) {
+    Effect.runFork(
+      serverUsage
+        .start()
+        .pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => logger.warn("The server usage counts could not start.", toLogValue(error))),
+          ),
+        ),
+    );
+    teardown.push(TEARDOWN_ORDER.serverUsage, "server usage counts", () => Effect.runPromise(serverUsage.stop()));
+  }
   service.on("event", (event) => {
-    if (event.type === "turn-started") accountActivity.turnStarted();
+    if (event.type !== "turn-started") return;
+    accountActivity.turnStarted();
+    serverUsage?.aiTask();
   });
   let watchCommands: WatchRelayCommands | null = null;
   const watchRelay = new WatchRelayService({
@@ -3407,10 +3604,16 @@ export async function createApplicationServices({
     commands: () => watchCommands,
   });
   teardown.push(TEARDOWN_ORDER.watchRelay, "the Apple Watch relay", () => Effect.runPromise(watchRelay.dispose()));
+  let liveActivityOverSocket: (push: LiveActivityRelayPush) => Effect.Effect<HostLiveActivityResult | null> = () =>
+    Effect.succeed(null);
   const host = new HostService({
     watchRelay,
     pluginCatalogLoaded: () => pluginCatalog.loaded(),
-    onMemberUse: (memberId) => accountActivity.memberUsed(memberId),
+    onMemberUse: (memberId, client) => {
+      accountActivity.memberUsed(memberId);
+      serverUsage?.memberUsed(memberId, client);
+    },
+    onClientMessage: (client) => serverUsage?.clientMessage(client),
     appVersion: app.getVersion(),
     store: teamStore,
     agents: service,
@@ -3435,12 +3638,14 @@ export async function createApplicationServices({
     bitwardenConnector,
     passwordManagers,
     vault,
+    nearWallet,
     providerHostSignIns,
     providerAccounts: providerAccountsHost,
     providerUsageResets: service,
     providerSignOut: service,
     storage: storageUsage,
     libraryFolders: libraryFoldersService,
+    dashboard: dashboardService,
     workflowFolders: workflowFoldersService,
     machine: machineAlerts,
     backgroundProcesses: {
@@ -3493,15 +3698,18 @@ export async function createApplicationServices({
       files: workflowFiles,
     },
     crm,
+    email,
     hiddenAgents: service,
     routineRunPlaces: service.routineRecords,
     agentNotificationLevels,
+    notificationRules,
     sidebarPins,
     agentAccess,
     serverAudit,
     agentTasks: service,
     browserProfiles,
     focusUse: hostedServer !== null,
+    agentCount: () => store.agentCount(),
     admin: {
       agents: agentAdminSettings,
       agentHost: agentHostSettings,
@@ -3531,6 +3739,8 @@ export async function createApplicationServices({
         requestWhenIdle: (member) => scheduledUpdate().requestWhenIdle(member),
         cancel: () => scheduledUpdate().cancel(),
         changeSettings: (change) => scheduledUpdate().changeSettings(change),
+        earlyAccess: () => scheduledUpdate().earlyAccess(),
+        changeEarlyAccess: (earlyAccess) => scheduledUpdate().changeEarlyAccess(earlyAccess),
       },
       timezone: serverTimezone,
       signalHome: hostSignalHome,
@@ -3543,6 +3753,7 @@ export async function createApplicationServices({
           }
         : {}),
       turnLimits: hostTurnLimits,
+      agentLimit: hostAgentLimit,
       ...(serverModeEnvironment || hostedServer
         ? {
             restart: {
@@ -3653,18 +3864,39 @@ export async function createApplicationServices({
             centralAuth.applyTransferredOwnerSession(hostId, session).pipe(toRemoteWorkflowError),
         }
       : {}),
-    sendLiveActivityPush: (hostId, push) => centralAuth.sendLiveActivityPush(hostId, push).pipe(toRemoteWorkflowError),
+    sendLiveActivityPush: (hostId, push) =>
+      sendLiveActivityWithFallback(
+        Effect.suspend(() => liveActivityOverSocket(push)),
+        centralAuth.sendLiveActivityPush(hostId, push).pipe(toRemoteWorkflowError),
+        (cause) => new RemoteWorkflowError({ cause }),
+      ),
+    sendAndroidLiveUpdate: (hostId, push) =>
+      centralAuth.sendAndroidLiveUpdate(hostId, push).pipe(toRemoteWorkflowError),
     sendPushNotification: (hostId, push) => centralAuth.sendPushNotification(hostId, push).pipe(toRemoteWorkflowError),
     pushNotificationStore,
     awayAfterMs,
-    hostComputerInUse: (event) => {
+    hostComputerInUse: (event, away) => {
       const window = windows.getMainWindow();
       if (!window || window.isDestroyed()) return false;
-      if (powerMonitor.getSystemIdleState(awayAfterMs / 1_000) !== "active") return false;
-      if (computerIdle.seconds() * 1_000 >= awayAfterMs) return false;
+      if (powerMonitor.getSystemIdleState(Math.ceil(away / 1_000)) !== "active") return false;
+      if (computerIdle.seconds() * 1_000 >= away) return false;
       if (window.isFocused()) return true;
       if (!event || !Notification.isSupported()) return false;
       const local = remoteServers.list().find((server) => server.id === LOCAL_SERVER_ID);
+      const rules = notificationRules.savedRules(OWNER_NOTIFICATION_KEY);
+      if (rules) {
+        const thread = event.type === "thread-turn-completed" ? event : null;
+        const shown = thread ? thread.turn : event;
+        const threadId = agentEventRequestThread(shown);
+        return (
+          desktopRulesAgentEventLevel(shown, local, notificationPreference.get().desktopNotifications, rules, {
+            now: Date.now(),
+            sideThread: thread !== null && !thread.routine,
+            channelId: threadId === null ? null : (host.channelForThread(threadId)?.id ?? null),
+            hiddenAgentIds: new Set(service.listHiddenAgents().agents.map((agent) => agent.agentId)),
+          }) !== null
+        );
+      }
       return desktopShowsAgentEvent(
         event,
         local,
@@ -3765,6 +3997,7 @@ export async function createApplicationServices({
       }),
   });
   teardown.push(TEARDOWN_ORDER.host, "the local host", () => runCauseEffect(host.shutdown()));
+  providerAccountsHost.watchChanges(service, () => host.providerAccountsListening());
   const hostLive = ManagedRuntime.make(
     HostLiveConnection.layer({
       apiUrl: () => centralAuth.resolveApiUrl("/"),
@@ -3778,6 +4011,13 @@ export async function createApplicationServices({
       warn: (message) => logger.warn(message),
     }),
   );
+  liveActivityOverSocket = (push) =>
+    Effect.tryPromise((signal) =>
+      hostLive.runPromise(
+        HostLiveConnection.use((connection) => connection.sendLiveActivity(push)),
+        { signal },
+      ),
+    ).pipe(Effect.orElseSucceed(() => null));
   let hostLiveSignedIn = centralAuth.getState().status === "signed_in";
   const refreshHostLive = (restart: boolean) =>
     void hostLive.runPromise(HostLiveConnection.use((connection) => connection.refresh(restart)));
@@ -3797,24 +4037,26 @@ export async function createApplicationServices({
     return hostLive.dispose();
   });
   const watchTeamApi = host.watchTeamApi();
+  const watchPushHost = <T>(
+    send: (hostId: string) => Effect.Effect<T, unknown>,
+  ): Effect.Effect<T, WatchWidgetPushFailure> => {
+    const hostId = teamStore.getIdentity()?.serverId;
+    if (!hostId)
+      return Effect.fail(
+        new WatchWidgetPushFailure({ cause: new Error(sourceText("error.auth.hostCredentialUnavailable")) }),
+      );
+    return send(hostId).pipe(Effect.mapError((error) => new WatchWidgetPushFailure({ cause: error })));
+  };
   const watchWidgetPush = new WatchWidgetPushService({
     agents: service,
     hiddenAgentIds: (member) => watchTeamApi.hiddenAgentIds(member),
     channels: (member) => visibleWatchChannels(watchTeamApi, member),
     member: (memberId) => teamStore.getMember(memberId),
-    send: (push) => {
-      const hostId = teamStore.getIdentity()?.serverId;
-      if (!hostId)
-        return Effect.fail(
-          new WatchWidgetPushFailure({ cause: new Error(sourceText("error.auth.hostCredentialUnavailable")) }),
-        );
-      return centralAuth
-        .sendWatchWidgetPush(hostId, push)
-        .pipe(Effect.mapError((error) => new WatchWidgetPushFailure({ cause: error })));
-    },
+    send: (push) => watchPushHost((hostId) => centralAuth.sendWatchWidgetPush(hostId, push)),
+    sendWear: (push) => watchPushHost((hostId) => centralAuth.sendWatchWearPush(hostId, push)),
     logger,
   });
-  teardown.push(TEARDOWN_ORDER.watchWidgetPush, "the Apple Watch widget pushes", () =>
+  teardown.push(TEARDOWN_ORDER.watchWidgetPush, "the watch widget pushes", () =>
     Effect.runPromise(watchWidgetPush.dispose()),
   );
   watchCommands = new WatchRelayCommands(watchTeamApi, { widgetPush: watchWidgetPush });
@@ -3856,9 +4098,20 @@ export async function createApplicationServices({
     : undefined;
   const trace = new TraceFile({ directory: join(app.getPath("userData"), "logs") });
   teardown.push(TEARDOWN_ORDER.trace, "the trace file", () => Effect.runPromise(trace.close()));
+  const serverResources = hostedServer !== null || serverModeEnvironment !== null;
+  if (serverResources) {
+    const mainStallStack = MainStallStackCapture.start({
+      workerPath: join(__dirname, "main-stall-stack-worker.js"),
+      logsDirectory: join(app.getPath("userData"), "logs"),
+      appRoot: app.getAppPath(),
+    });
+    teardown.push(TEARDOWN_ORDER.mainStallStack, "the main stall stack capture", () =>
+      Effect.runPromise(mainStallStack.close()),
+    );
+  }
   const resourceMonitor = new ResourceMonitor({
     userDataPath: app.getPath("userData"),
-    server: hostedServer !== null || serverModeEnvironment !== null,
+    server: serverResources,
     trace,
     statementTimings,
     tabProcessIds: () => browser.tabProcessIds(),
@@ -3931,6 +4184,7 @@ export async function createApplicationServices({
     account: centralAuth,
     setTrackingEnabled: (enabled) => {
       accountActivity.setAnalyticsOn(enabled);
+      serverUsage?.setAnalyticsOn(enabled);
       analytics.setTrackingEnabled(enabled);
     },
     followed: (enabled) => {
@@ -3993,6 +4247,16 @@ export async function createApplicationServices({
             if (key === OWNER_NOTIFICATION_KEY) listener();
           }),
       },
+      localNotificationRules: {
+        rules: () => notificationRules.rules(OWNER_NOTIFICATION_KEY),
+        setDefaults: (input) => notificationRules.setDefaults(OWNER_NOTIFICATION_KEY, input.defaults),
+        setException: (input) => notificationRules.setException(OWNER_NOTIFICATION_KEY, input.exception),
+        removeException: (input) => notificationRules.removeException(OWNER_NOTIFICATION_KEY, input),
+        subscribe: (listener) =>
+          notificationRules.subscribe((key) => {
+            if (key === OWNER_NOTIFICATION_KEY) listener();
+          }),
+      },
       accountReady: centralAuthInitialization,
       headlessHost: Boolean(hostedServer || serverModeEnvironment),
       ...(hostedServer || serverModeEnvironment || localServerChild
@@ -4004,7 +4268,8 @@ export async function createApplicationServices({
               showsEvents: (server) => {
                 const window = windows.getMainWindow();
                 if (!window || window.isDestroyed()) return false;
-                if (window.isFocused() || windows.getChatWindows().some((chat) => chat.isFocused())) return true;
+                if (window.isFocused() || windows.getSecondaryWindows().some((secondary) => secondary.isFocused()))
+                  return true;
                 return (
                   Notification.isSupported() &&
                   notificationPreference.get().desktopNotifications &&
@@ -4023,7 +4288,7 @@ export async function createApplicationServices({
       webrtcTransport: new TeamWebRtcClientTransport({
         bridge: teamWebRtcBridge,
         listHosts: () => centralAuth.listRemoteHosts(),
-        startSession: (hostId) => centralAuth.startRemoteSession(hostId),
+        startSession: (hostId, clientPublicKey) => centralAuth.startRemoteSession(hostId, clientPublicKey),
         issueTicket: (sessionId, clientPublicKey) =>
           (accountLive?.requestTicket(sessionId, clientPublicKey) ?? Effect.succeed(null)).pipe(
             Effect.flatMap((ticket) =>
@@ -4066,14 +4331,17 @@ export async function createApplicationServices({
     },
     presence: (presence) => remoteServers.acceptHostPresence(presence),
     presenceLost: () => remoteServers.hostPresenceLost(),
+    signInRequests: () => centralAuth.extensionSignInRequestsChanged(),
   });
   accountLive = liveConnection;
+  centralAuth.useLiveHostList(() => liveConnection.requestHosts());
   const accountLiveAuthChanged = (state: CentralAuthState) => liveConnection.authChanged(state);
   centralAuth.on("changed", accountLiveAuthChanged);
   liveConnection.authChanged(centralAuth.getState());
   powerMonitor.on("resume", wakeAccountLive);
   teardown.push(TEARDOWN_ORDER.remoteServers, "the account live socket", () => {
     centralAuth.off("changed", accountLiveAuthChanged);
+    centralAuth.useLiveHostList(null);
     powerMonitor.removeListener("resume", wakeAccountLive);
     liveConnection.stop();
   });
@@ -4212,7 +4480,13 @@ export async function createApplicationServices({
       write: (line) => process.stdout.write(line),
     });
   }
-  configureAttachmentProtocol({ mailbox, agents: service, remoteServers, attachmentPreviews });
+  configureAttachmentProtocol({
+    mailbox,
+    agents: service,
+    remoteServers,
+    attachmentPreviews,
+    translate: language.translate,
+  });
   configureServerLogoProtocols({ teamStore, remoteServers });
   const browserView = new BrowserViewClient({
     servers: remoteServers,
@@ -4282,6 +4556,18 @@ export async function createApplicationServices({
       "cohere-transcribe-03-2026": app.isPackaged
         ? join(app.getPath("userData"), "runtimes", COHERE_TRANSCRIBE_MODEL_DIRECTORY)
         : resolve(".openbot-build/voice", COHERE_TRANSCRIBE_MODEL_DIRECTORY),
+      "parakeet-ultra": app.isPackaged
+        ? join(app.getPath("userData"), "runtimes", PARAKEET_ULTRA_MODEL_DIRECTORY)
+        : resolve(".openbot-build/voice", PARAKEET_ULTRA_MODEL_DIRECTORY),
+      "qwen3-asr-0.6b": app.isPackaged
+        ? join(app.getPath("userData"), "runtimes", QWEN3_ASR_MODEL_DIRECTORY)
+        : resolve(".openbot-build/voice", QWEN3_ASR_MODEL_DIRECTORY),
+      "sense-voice-small": app.isPackaged
+        ? join(app.getPath("userData"), "runtimes", SENSE_VOICE_MODEL_DIRECTORY)
+        : resolve(".openbot-build/voice", SENSE_VOICE_MODEL_DIRECTORY),
+      "zipformer-thai": app.isPackaged
+        ? join(app.getPath("userData"), "runtimes", ZIPFORMER_THAI_MODEL_DIRECTORY)
+        : resolve(".openbot-build/voice", ZIPFORMER_THAI_MODEL_DIRECTORY),
     },
     preferences: voicePreferences,
     apiKeys: { elevenlabs: voiceApiKeys, groq: groqVoiceKeys },
@@ -4371,10 +4657,17 @@ export async function createApplicationServices({
       updaterEnabled = false;
     }
   }
+  const installRecordPath = recordsInstallAttempts(process.platform)
+    ? join(app.getPath("userData"), UPDATE_INSTALL_RECORD_FILE)
+    : null;
+  const notInstalledUpdate = installRecordPath
+    ? Effect.runSync(readNotInstalledUpdate(installRecordPath, app.getVersion()))
+    : null;
   const updater = new UpdateService(updateAdapter, {
     currentVersion,
     enabled: updaterEnabled,
     autoDownload: updatePreference.autoDownload,
+    earlyAccess: updatePreference.earlyAccess,
     beforeInstall: prepareForUpdateInstall,
     ...(app.isPackaged
       ? {
@@ -4403,13 +4696,19 @@ export async function createApplicationServices({
     ...(process.platform === "darwin"
       ? {
           shipItDirectory: macShipItDirectory(),
+          stageInstall: () =>
+            stageSquirrelUpdate(autoUpdater).pipe(Effect.mapError((cause) => new UpdateOperationFailure({ cause }))),
           handoverPath: join(app.getPath("userData"), UPDATE_HANDOVER_FILE),
-          installRecordPath: join(app.getPath("userData"), UPDATE_INSTALL_RECORD_FILE),
-          notInstalledVersion: Effect.runSync(
-            readNotInstalledUpdate(join(app.getPath("userData"), UPDATE_INSTALL_RECORD_FILE), app.getVersion()),
-          ),
           appBundlePath: join(app.getPath("exe"), "..", "..", ".."),
           restartFromInstalledCopy: (bundlePath: string) => restartFromInstalledCopy(app, bundlePath, currentVersion),
+        }
+      : {}),
+    ...(installRecordPath
+      ? {
+          installRecordPath,
+          notInstalledUpdate,
+          openDownloadPage: () =>
+            externalLinks.open(DOWNLOAD_URL).pipe(Effect.mapError((cause) => new UpdateOperationFailure({ cause }))),
         }
       : {}),
     appImagePath,
@@ -4454,7 +4753,7 @@ export async function createApplicationServices({
     uid: typeof process.getuid === "function" ? process.getuid() : 0,
     pid: process.pid,
     currentVersion,
-    describeReadiness: describeRestartReadiness,
+    describeReadiness: () => withoutOpenQuestions(describeRestartReadiness()),
     setManagedByHost: (managed) => updater.setManagedByHost(managed),
     setHostState: (state) => updater.setHostState(state),
     onDiagnostic: (message) => logger.warn(message),
@@ -4481,6 +4780,7 @@ export async function createApplicationServices({
     savePreference: (change) => writeUpdatePreference(updatePreferenceFile, change),
     log: (message) => logger.info(message),
     announce: (state, version) => host.announceRestart(state, version),
+    notInstalledVersion: notInstalledUpdate?.version ?? null,
     clientInUse: hostedServer ? clientInUseSinceStart : undefined,
     maximumIdleWait: hostedServer
       ? { afterMs: HOSTED_UPDATE_MAXIMUM_IDLE_WAIT_MS, providerOperationPending: () => service.hasProviderOperation() }
@@ -4504,7 +4804,7 @@ export async function createApplicationServices({
       }
     },
     relaunch: () => {
-      if (app.isPackaged) relaunchApp(app, process.argv.slice(1));
+      if (app.isPackaged) relaunchApp(app, [...process.argv.slice(1), ...windowsGpuRelaunchArguments()]);
       app.quit();
     },
     log: (message) => logger.info(message),
@@ -4646,6 +4946,7 @@ export async function createApplicationServices({
   teardown.push(TEARDOWN_ORDER.hostUpdateCoordinator, "the host update coordinator", () =>
     Effect.runPromise(hostUpdateCoordinator.stop()),
   );
+  email.start();
 
   return {
     service,
@@ -4654,8 +4955,10 @@ export async function createApplicationServices({
     workflowFiles,
     workflowGitHub,
     crm,
+    email,
     routineResults: routineResultRuntime,
     providerRuntimes,
+    closeDatabase,
     providerCredentials,
     messaging,
     teamWebRtcBridge,
@@ -4663,6 +4966,8 @@ export async function createApplicationServices({
     signInRelayClient,
     localSignInPages,
     relayedMessagingInstalls: new RelayedMessagingInstalls(remoteServers),
+    relayedNearSignatures: new RelayedNearSignatures(remoteServers),
+    nearSigningPageOrigin,
     githubConnector,
     linkAccount,
     nearWallet,
@@ -4673,6 +4978,7 @@ export async function createApplicationServices({
     mailbox,
     storageUsage,
     libraryFoldersService,
+    dashboardService,
     workflowFoldersService,
     browser,
     browserPictureInPicture,
@@ -4706,6 +5012,7 @@ export async function createApplicationServices({
     browsingMemory,
     remoteChatContent,
     agentNotificationLevels,
+    notificationRules,
     sidebarPins,
     agentAccess,
     mcpAccess,
@@ -4713,6 +5020,7 @@ export async function createApplicationServices({
     serverTimezone,
     hostSignalHome,
     hostTurnLimits,
+    hostAgentLimit,
     serverPersonality,
     promptCacheTtl,
     claudeUserSetup: claudeUserSetupSetting,
@@ -4772,6 +5080,7 @@ export async function createApplicationServices({
     voiceServer,
     dynamicIsland,
     agentDock,
+    agentTerminals,
     cuaDriver,
     computerUseHighlight,
     computerUsePermissionHelp,

@@ -1,4 +1,9 @@
-import type { RemoteAuthEvent } from "@openbot/contracts/signal-protocol/auth-events";
+import {
+  AUTH_EVENT_STORE_HEADER,
+  AUTH_EVENT_STORE_VERSION,
+  AUTH_EVENT_STORED_HEADER,
+  type RemoteAuthEvent,
+} from "@openbot/contracts/signal-protocol/auth-events";
 import {
   DISCORD_UPLOAD_BYTES_LIMIT,
   type DiscordApiErrorBody,
@@ -61,6 +66,7 @@ import type { RemoteApiConfig } from "./config";
 import { type DiscordApi, type DiscordUpload, decodeDiscordApiRequest } from "./discord-api";
 import type { SignalEntry } from "./entry";
 import { type ForwardCheck, forwardRefusedResponse, type IngressForward } from "./ingress-forward";
+import type { IngressHome } from "./ingress-queue";
 import { SLACK_DELIVERY_BODY_BYTES_LIMIT, type SlackDeliveryKind } from "./protocol";
 import {
   AUTHENTICATION_FAILURE_REASONS,
@@ -69,6 +75,7 @@ import {
   type SignalSocket,
   type SignalTokens,
   type SlackDeliveryResponse,
+  type TelegramLinkFailure,
   type WatchRelayAnswer,
   type WatchRelayErrorCode,
   WEBHOOK_ANSWER_STATUSES,
@@ -154,6 +161,12 @@ const authEventSchema = z.discriminatedUnion("type", [
     sessionId: z.string().min(1),
   }),
   z.object({
+    type: z.literal("remote-membership-revoked"),
+    hostId: z.string().min(1),
+    membershipId: z.string().min(1),
+    revokedAt: z.number().int().nonnegative(),
+  }),
+  z.object({
     type: z.literal("slack-route-revoked"),
     appId: z.string().min(1),
     teamId: z.string().min(1),
@@ -194,6 +207,11 @@ export interface RemoteApiAppOptions {
   handoff?: AppHandoff | null;
   ingressForward?: IngressForward | null;
   authEventApplied?: () => void;
+  authEventStore?: AuthEventStore | null;
+}
+
+export interface AuthEventStore {
+  append(body: string): Effect.Effect<boolean>;
 }
 
 export function applyAuthEvent(signal: SignalService, event: RemoteAuthEvent): void {
@@ -205,6 +223,8 @@ export function applyAuthEvent(signal: SignalService, event: RemoteAuthEvent): v
     signal.revokeTelegramRoute(event.botId, event.chatId, event.through);
   else if (event.type === "discord-route-revoked") signal.revokeDiscordRoute(event.guildId, event.through);
   else if (event.type === "webhook-route-revoked") signal.revokeWebhookRoute(event.routeId, event.through);
+  else if (event.type === "remote-membership-revoked")
+    signal.revokeMembership(event.hostId, event.membershipId, event.revokedAt);
   else signal.revokeSession(event.sessionId, event.hostId);
 }
 
@@ -252,13 +272,24 @@ export function createRemoteApiApp(
     forward: ForwardCheck,
   ): Promise<Response | null> => {
     if (!ingressForward || forward.kind !== "direct") return null;
-    const home = await runtime.runPromise(signal.locateIngressHome(route, address), { signal: request.signal });
-    if (!home || isThisHome(home.id)) return null;
-    const origin = ingressForward.origin(home);
-    if (!origin) return null;
-    return runtime.runPromise(ingressForward.forward(origin, home, request, body, address), {
-      signal: request.signal,
-    });
+    const sendTo = async (home: IngressHome | null): Promise<Response | null> => {
+      if (!home || isThisHome(home.id)) return null;
+      const origin = ingressForward.origin(home);
+      if (!origin) return null;
+      return runtime.runPromise(ingressForward.forward(origin, home, request, body, address), {
+        signal: request.signal,
+      });
+    };
+    const locate = () => runtime.runPromise(signal.locateIngressHome(route, address), { signal: request.signal });
+    const home = await locate();
+    const sent = await sendTo(home);
+    if (sent || !home || isThisHome(home.id)) return sent;
+    signal.retryIngressHomeSoon(route);
+    const moved = await locate();
+    if (!moved || isThisHome(moved.id)) return null;
+    const resent = moved.id === home.id ? null : await sendTo(moved);
+    if (!resent) signal.retryIngressHomeSoon(route);
+    return resent;
   };
   const keepLocally = (forward: ForwardCheck): "keep" | "refuse" | "unavailable" => {
     if (forward.kind === "forwarded") return isThisHome(forward.home) ? "keep" : "refuse";
@@ -293,13 +324,20 @@ export function createRemoteApiApp(
         set.status = 400;
         return { error: { code: "invalid_event", message: "The auth event is invalid." } };
       }
+      const stored =
+        options.authEventStore && request.headers.get(AUTH_EVENT_STORE_HEADER) === AUTH_EVENT_STORE_VERSION
+          ? await runtime.runPromise(options.authEventStore.append(body))
+          : false;
       applyAuthEvent(signal, event);
       options.authEventApplied?.();
       if (handoff?.linked() && !(await handoff.authEvent(body))) {
         set.status = 503;
         return { error: { code: "handoff_unavailable", message: "The other Signal process did not take the event." } };
       }
-      return new Response(null, { status: 204 });
+      return new Response(null, {
+        status: 204,
+        ...(stored ? { headers: { [AUTH_EVENT_STORED_HEADER]: AUTH_EVENT_STORE_VERSION } } : {}),
+      });
     })
     .post(
       SLACK_EVENTS_PATH,
@@ -410,7 +448,8 @@ export function createRemoteApiApp(
         const result = await runtime.runPromise(signal.deliverWebhook(routeId, { ...signed, body }), {
           signal: request.signal,
         });
-        return answer(result.status);
+        const standardSenderAccepted = signed.format === STANDARD_WEBHOOKS_FORMAT && result.status === 202;
+        return answer(standardSenderAccepted ? 200 : result.status);
       },
       { parse: "none" },
     )
@@ -537,11 +576,16 @@ export function createRemoteApiApp(
           update.linkCode
             ? await runtime.runPromise(signal.linkTelegramChat(botId, update.chatId, update.linkCode))
             : false;
-        let linked: boolean | null = null;
+        const refuseLink = (failure: TelegramLinkFailure) => {
+          signal.refuseTelegramLink(botId, update.chatId, failure);
+          return emptyResponse(200);
+        };
+        let linked: boolean | TelegramLinkFailure | null = null;
         if (!holdsChat()) {
           const moved = await handOff(request, body, remoteAddress);
           if (moved) return moved;
           if (forward.kind === "direct") linked = await linkChat();
+          if (typeof linked === "string") return refuseLink(linked);
           if (!holdsChat()) {
             const forwarded = await forwardToHome(route, request, body, senderAddress(), forward);
             if (forwarded) return forwarded;
@@ -552,6 +596,7 @@ export function createRemoteApiApp(
         }
         if (linked === null) {
           linked = await linkChat();
+          if (typeof linked === "string") return refuseLink(linked);
           if (linked && !holdsChat()) {
             const forwarded = await forwardToHome(route, request, body, senderAddress(), forward);
             if (forwarded) return forwarded;
@@ -988,6 +1033,7 @@ export function prometheusMetrics(
   turnRelays: TurnRelays,
   entry: SignalEntry,
   ingressForward: IngressForward | null = null,
+  processLines: readonly string[] = [],
 ): string {
   const metrics = signal.metrics();
   const relays = turnRelays.states().filter((relay) => relay.available !== null);
@@ -1071,6 +1117,7 @@ export function prometheusMetrics(
           `openbot_remote_ingress_forwards_received_total{result="refused"} ${ingressForward.metrics.refused}`,
         ]
       : []),
+    ...processLines,
     "",
   ].join("\n");
 }

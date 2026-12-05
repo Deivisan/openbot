@@ -115,6 +115,7 @@ plugin({
           readonly webContents = {
             isDestroyed: () => false,
             isLoadingMainFrame: () => false,
+            getURL: () => "app://openbot/index.html",
             mainFrame: { isDestroyed: () => false, detached: false },
             send: (channel: string, payload: unknown) => rendererSends.push({ channel, payload }),
           };
@@ -288,6 +289,8 @@ const teamBrowser: TeamApiBrowser = {
   answerViewDialog: unused,
   importSignIn: unused,
   answerHttpSignIn: unused,
+  changeElementNotes: unused,
+  takeElementNotes: unused,
 };
 const cipher = {
   encrypt: (value: string) => Buffer.from(value, "utf8"),
@@ -663,7 +666,7 @@ try {
       const received = recordSync(manager);
       const forwarders = createRendererForwarders({
         getMainWindow: () => mainWindow,
-        getChatWindows: () => [],
+        getSecondaryWindows: () => [],
         chatWindowTarget: () => null,
         getAgentService: () => null,
         getHostService: () => null,
@@ -675,6 +678,7 @@ try {
         desktopNotificationsEnabled: () => false,
         notificationPreviewEnabled: () => false,
         ownAgentNotificationLevels: () => new Map(),
+        ownNotificationRules: () => null,
       });
       manager.on("syncChanged", forwarders.forwardSyncChanged);
       const serverId = team.getIdentity()?.serverId;
@@ -920,6 +924,36 @@ try {
 
   const hostService = agents;
   assert.ok(hostService, "The host has no agent service.");
+
+  await step(
+    "routine-thread-turn-v1: the turn of a routine thread reaches the joined desktop as thread-turn-completed, and the turn of another side thread does not",
+    async () => {
+      const threadTurns: AgentEvent[] = [];
+      const recordThreadTurn = (eventServerId: string, event: AgentEvent) => {
+        if (eventServerId === serverId && event.type === "thread-turn-completed") threadTurns.push(event);
+      };
+      const threadTurn = (taskId: string, routine: boolean, turnId: string, status: string): AgentEvent => ({
+        type: "thread-turn-completed",
+        taskId,
+        routine,
+        turn: { type: "turn-completed", agentId, threadId: `${taskId}-thread`, turnId, status, origin: "routine" },
+      });
+      const completed = threadTurn("routine-task", true, "routine-turn-1", "completed");
+      const failed = threadTurn("routine-task", true, "routine-turn-2", "failed");
+      manager.on("agent", recordThreadTurn);
+      hostService.emit("event", threadTurn("side-task", false, "side-turn-1", "completed"));
+      hostService.emit("event", completed);
+      hostService.emit("event", failed);
+      await until(manager, () => (threadTurns.length >= 2 ? true : null));
+      manager.off("agent", recordThreadTurn);
+      assert.deepStrictEqual(
+        threadTurns,
+        [completed, failed],
+        "The joined desktop did not get exactly the two routine thread turns.",
+      );
+      return { threadTurns };
+    },
+  );
   const baseTime = Date.now();
   let messageClock = 0;
   const conversationMessage = (id: string, author: "user" | "assistant", text: string): ConversationMessage => {

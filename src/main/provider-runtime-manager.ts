@@ -17,7 +17,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { finished } from "node:stream/promises";
 import { promisify } from "node:util";
 import {
@@ -42,7 +42,7 @@ import {
 import { isBoolean, isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import { matchingSourceKeys, sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, type LogValue, redactText, toLogValue } from "@openbot/logging";
-import { Deferred, Effect, Exit, Fiber, Result, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Result, Schedule, Scope, Stream } from "effect";
 import lockValue from "../../native-runtime.lock.json";
 import { type AgentRuntimeLock, parseAgentRuntimeLock } from "../../scripts/agent-runtime-lock";
 import { reportsMissingProcessorFeature, unsupportedKernelReason } from "../backend/agent-client";
@@ -90,6 +90,25 @@ const VERSION_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 const OWN_STAMP_PRECISION_MS = 1;
 const COMMIT_ATTEMPTS = 3;
 const DOWNLOAD_STALL_MS = 60_000;
+const SMALL_FILE_ATTEMPT_MS = 30_000;
+const SMALL_FILE_RETRIES = 2;
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
 const HELD_SOURCE_WAITS_MS: readonly number[] = [100, 200, 400, 800];
 const HELD_STAGE_WAIT_MS = 60_000;
 const STAGING_PREFIXES = [".staging-", ".installing-", ".replaced-"];
@@ -604,8 +623,12 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
       if (!isCatalogNpxApp(config)) return null;
       return bunx ? { command: bunx, args: ["--bun"] } : "pending";
     };
-    if (!(executable && bunx)) return { ...NO_MCP_TOOL_RUNTIMES, catalogCommand };
-    return { binDirectories: [dirname(executable)], commandAliases: { npx: bunx }, catalogCommand };
+    const managedCommand = managedBunCommand(join(this.#runtimeRoot("bun"), target), {
+      [runtimeSpec("bun", target, this.#lock).executableName]: executable,
+      [bunxExecutableName(target)]: bunx,
+    });
+    if (!(executable && bunx)) return { ...NO_MCP_TOOL_RUNTIMES, catalogCommand, managedCommand };
+    return { binDirectories: [dirname(executable)], commandAliases: { npx: bunx }, catalogCommand, managedCommand };
   }
 
   setCatalogNpxApps(isCatalogNpxApp: (config: McpServerConfig) => boolean): void {
@@ -653,6 +676,9 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
       if (removal) yield* Fiber.join(removal);
       if (this.#tasks.has(runtime)) return this.getStatus();
       const spec = this.#targetSpec(runtime, target);
+      const executable = this.executablePath(runtime);
+      if (this.#statuses[runtime].phase === "ready" && executable && !(yield* pathExists(executable)))
+        this.#setStatus(runtime, yield* this.#inspectEffect(runtime));
       const current = this.#statuses[runtime];
       if (
         current.version &&
@@ -1243,6 +1269,28 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
     expectedSha256: string | null,
   ): Effect.Effect<Uint8Array, ProviderRuntimeFailure> {
     return Effect.gen({ self: this }, function* () {
+      const value = yield* this.#fetchSmallFileEffect(url).pipe(
+        Effect.interruptible,
+        Effect.timeoutOrElse({
+          duration: SMALL_FILE_ATTEMPT_MS,
+          orElse: () => Effect.fail(new ProviderRuntimeFailure({ cause: smallFileTimeout() })),
+        }),
+        Effect.retry({
+          times: SMALL_FILE_RETRIES,
+          schedule: Schedule.exponential("1 second"),
+          while: ({ cause }) => !this.#stopping && isTransientRequestError(cause),
+        }),
+        Effect.mapError(unreachableWhenTransient),
+      );
+      if (expectedSha256 !== null && createHash("sha256").update(value).digest("hex") !== expectedSha256) {
+        return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.metadataIntegrity")) });
+      }
+      return value;
+    });
+  }
+
+  #fetchSmallFileEffect(url: string): Effect.Effect<Uint8Array, ProviderRuntimeFailure> {
+    return Effect.gen({ self: this }, function* () {
       const controller = yield* Effect.acquireRelease(
         Effect.sync(() => new AbortController()),
         (controller) => Effect.sync(() => controller.abort()),
@@ -1250,9 +1298,13 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
       const response = yield* runtimeIO((signal) =>
         this.#fetch(url, {
           headers: { "User-Agent": "OpenBot-runtime-installer" },
-          signal: AbortSignal.any([signal, controller.signal, AbortSignal.timeout(30_000)]),
+          signal: AbortSignal.any([signal, controller.signal]),
         }),
-      ).pipe(Effect.mapError(({ cause }) => requestFailure(url, cause)));
+      ).pipe(
+        Effect.mapError((failure) =>
+          isTransientRequestError(failure.cause) ? failure : requestFailure(url, failure.cause),
+        ),
+      );
       if (!response.ok)
         return yield* new ProviderRuntimeFailure({
           cause: new Error(sourceText("error.provider.metadataHttp", { status: response.status })),
@@ -1260,9 +1312,6 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
       const value = yield* readLimitedBody(response, sourceText("error.provider.metadataTooLarge"));
       if (!value)
         return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.metadataNoData")) });
-      if (expectedSha256 !== null && createHash("sha256").update(value).digest("hex") !== expectedSha256) {
-        return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.metadataIntegrity")) });
-      }
       return value;
     }).pipe(Effect.scoped);
   }
@@ -1284,7 +1333,11 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
           },
         }),
       ).pipe(
-        Effect.mapError(({ cause }) => requestFailure(spec.url, cause)),
+        Effect.mapError(({ cause }) =>
+          isTransientRequestError(cause)
+            ? unreachableFailure(requestFailure(spec.url, cause))
+            : requestFailure(spec.url, cause),
+        ),
         failWhenStalled,
       );
     });
@@ -1316,7 +1369,7 @@ export class ProviderRuntimeManager extends EventEmitter<ProviderRuntimeManagerE
         ? sourceText("status.provider.downloadStopped")
         : error instanceof Error && matchingSourceKeys(error.message).length > 0
           ? redactText(error.message)
-          : sourceText("status.provider.downloadFailed");
+          : unexplainedFailureText(this.#stages.get(runtime) ?? "prepare");
       this.#setStatus(runtime, {
         phase: "download-error",
         progress: null,
@@ -1536,6 +1589,20 @@ export function runtimeTarget(platform: NodeJS.Platform, architecture: string): 
 
 function runtimeSpec(runtime: ManagedRuntimeId, target: RuntimeTarget, lock: AgentRuntimeLock): RuntimeSpec {
   return providerRuntimeDescriptor(runtime).spec(target, lock);
+}
+
+function managedBunCommand(
+  targetRoot: string,
+  current: Readonly<Record<string, string | null>>,
+): NonNullable<McpToolRuntimes["managedCommand"]> {
+  return (command) => {
+    const inside = relative(targetRoot, command);
+    if (isAbsolute(inside)) return null;
+    const [version, bin, name, ...rest] = inside.split(sep);
+    if (rest.length > 0 || !version || version.startsWith(".") || bin !== "bin" || !name) return null;
+    if (!Object.hasOwn(current, name)) return null;
+    return current[name] ?? "pending";
+  };
 }
 
 const verifyInstalledRuntime = Effect.fn("ProviderRuntime.verifyInstalledRuntime")(function* (
@@ -1894,7 +1961,10 @@ const streamResponse = Effect.fn("ProviderRuntime.streamResponse")(function* (
         let received = offset;
         while (true) {
           if (signal.aborted) return yield* new ProviderRuntimeFailure({ cause: abortError() });
-          const chunk = yield* runtimeIO(() => reader.read()).pipe(failWhenStalled);
+          const chunk = yield* runtimeIO(() => reader.read()).pipe(
+            Effect.mapError(unreachableWhenTransient),
+            failWhenStalled,
+          );
           if (chunk.done) break;
           yield* Effect.callback<void, ProviderRuntimeFailure>((resume) => {
             writer.write(chunk.value, (error) =>
@@ -2013,12 +2083,43 @@ function withoutHome(text: string): string {
   return home.length > 1 ? text.replaceAll(home, "~") : text;
 }
 
+function unexplainedFailureText(stage: RuntimeTaskStage): string {
+  if (stage === "verify" || stage === "install") return sourceText("error.provider.runtimeInstallFailed");
+  if (stage === "activate") return sourceText("error.provider.runtimeSetupFailed");
+  return sourceText("status.provider.downloadFailed");
+}
+
 function requestFailure(url: string, error: unknown): ProviderRuntimeFailure {
   if (isAbortError(error)) return new ProviderRuntimeFailure({ cause: error });
   return new ProviderRuntimeFailure({
     cause: new Error(sourceText("error.provider.requestFailed", { url, reason: requestFailureReason(error) }), {
       cause: error,
     }),
+  });
+}
+
+function isTransientRequestError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError") return true;
+  const cause = error.cause;
+  return (
+    error.name === "TypeError" &&
+    cause instanceof Error &&
+    (cause.name === "TimeoutError" || TRANSIENT_NETWORK_CODES.has(errorCode(cause) ?? ""))
+  );
+}
+
+function smallFileTimeout(): DOMException {
+  return new DOMException("The operation was aborted due to timeout", "TimeoutError");
+}
+
+function unreachableWhenTransient(failure: ProviderRuntimeFailure): ProviderRuntimeFailure {
+  return isTransientRequestError(failure.cause) ? unreachableFailure(failure) : failure;
+}
+
+function unreachableFailure(failure: ProviderRuntimeFailure): ProviderRuntimeFailure {
+  return new ProviderRuntimeFailure({
+    cause: new Error(sourceText("error.provider.downloadUnreachable"), { cause: failure.cause }),
   });
 }
 

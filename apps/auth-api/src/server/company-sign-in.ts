@@ -7,7 +7,9 @@ import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { decodeBase64Url, deriveSecret, encodeBase64Url, hmacSha256, randomToken, sha256 } from "./crypto";
 import { mobileSessionStatements } from "./d1-auth-repository";
 import type { RemoteFailure } from "./remote-control-plane";
+import { sessionDirectoryEntry } from "./session-directory";
 import { PERSISTENT_SESSION_EXPIRES_AT } from "./session-policy";
+import type { SessionTruth } from "./session-truth";
 import { allowEverySourceIp, type SourceIpAllowance } from "./source-ip-rate-limit";
 import type { AuthUser, MobileAuthDeviceIdentity, WorkerBindings } from "./types";
 
@@ -218,6 +220,7 @@ export class CompanySignInService {
   ) => Effect.Effect<void, RemoteFailure>;
   readonly #joinServer: JoinServer;
   readonly #allowSourceIp: SourceIpAllowance;
+  readonly #sessionTruth: SessionTruth | null;
 
   constructor(
     bindings: Pick<
@@ -235,6 +238,7 @@ export class CompanySignInService {
       ) => Effect.Effect<void, RemoteFailure>;
       joinServer?: JoinServer;
       allowSourceIp?: SourceIpAllowance;
+      sessionTruth?: SessionTruth | null;
     } = {},
   ) {
     const secret = bindings.COMPANY_SIGN_IN_SECRET?.trim();
@@ -248,6 +252,7 @@ export class CompanySignInService {
         .filter((id) => BROWSER_EXTENSION_ID_PATTERN.test(id)),
     );
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#sessionTruth = options.sessionTruth ?? null;
     this.#now = options.now ?? Date.now;
     this.#flushSessionRevocations = options.flushSessionRevocations ?? (() => Effect.void);
     this.#revokeMembership = options.revokeMembership ?? (() => Effect.void);
@@ -538,6 +543,7 @@ export class CompanySignInService {
           )
           .bind(session.id, tokenHash, PERSISTENT_SESSION_EXPIRES_AT, now, now, codeHash, session.id),
         ...(input.device ? mobileSessionStatements(this.#database, { now, session, device: input.device }, null) : []),
+        sessionDirectoryEntry(this.#database, "auth", tokenHash),
       ]),
     );
     if (spent?.meta.changes !== 1) return yield* failed;
@@ -554,6 +560,7 @@ export class CompanySignInService {
         .bind(session.id)
         .first<UserRow>(),
     );
+    if (this.#sessionTruth) yield* this.#sessionTruth.changedNow([row?.id], now);
     if (!row) return yield* failed;
     return { sessionToken: session.token, user: mapUser(row) };
   });
@@ -664,6 +671,7 @@ export class CompanySignInService {
           .bind(now, userId),
       ]),
     );
+    if (this.#sessionTruth) yield* this.#sessionTruth.changedNow([userId], now);
     const membership = yield* storeCall(() =>
       this.#database
         .prepare(

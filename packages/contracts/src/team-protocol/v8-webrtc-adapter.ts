@@ -85,6 +85,7 @@ export function createTeamProtocolV8Event(
     videoGeneration?: boolean;
     contextUsage?: boolean;
     backgroundWork?: boolean;
+    planSteps?: boolean;
     usageTertiary?: boolean;
     usageGroups?: boolean;
     usageReadFailed?: boolean;
@@ -93,6 +94,7 @@ export function createTeamProtocolV8Event(
     queueHold?: boolean;
     queueHoldSignIn?: boolean;
     errorLink?: boolean;
+    turnRetry?: boolean;
   } = {},
 ): TeamProtocolV2EventFrame {
   const decoded = decodeTeamProtocolV8BaseCurrentEvent(value);

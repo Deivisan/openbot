@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import type { AgentProviderId } from "@openbot/contracts/agent-providers";
+import { isDeepStrictEqual } from "node:util";
+import { type AgentProviderId, poolsProviderAccounts } from "@openbot/contracts/agent-providers";
 import {
   type AccountUsage,
   type AccountUsageLimit,
@@ -124,6 +125,7 @@ export class ProviderAccounts {
   readonly #usage = new Map<string, { limit: AccountUsageLimit; resetCredits: number | null | undefined }>();
   readonly #usageGates = new Map<string, UsageReadGate>();
   readonly #models = new Map<string, AgentModelOption[]>();
+  #modelsRevision = 0;
 
   constructor(store: ProviderAccountStore, host: ProviderAccountsHost) {
     this.#store = store;
@@ -163,6 +165,14 @@ export class ProviderAccounts {
     return cli && support.supports(cli) ? support : undefined;
   }
 
+  connected(provider: AgentProviderId, accountId: string): boolean | undefined {
+    if (!this.#support(provider)) return undefined;
+    if (accountId === DEFAULT_PROVIDER_ACCOUNT_ID) return true;
+    const account = this.#store.get(provider, accountId);
+    if (!account || (isKeyAccount(account) && this.#host.defaultUsesApiKey(provider))) return false;
+    return this.#states.get(account.id)?.state === "connected";
+  }
+
   rows(
     provider: AgentProviderId,
     defaultEmail: string | null,
@@ -176,6 +186,7 @@ export class ProviderAccounts {
         email: defaultEmail,
         state: "connected",
         message: defaultMessage,
+        ...(this.#host.defaultUsesApiKey(provider) ? { usesApiKey: true } : {}),
       },
       ...this.#store
         .list(provider)
@@ -199,6 +210,10 @@ export class ProviderAccounts {
 
   models(provider: AgentProviderId, accountId: string | undefined): AgentModelOption[] {
     return this.listedModels(provider, accountId) ?? [];
+  }
+
+  modelsRevision(): number {
+    return this.#modelsRevision;
   }
 
   listedModels(provider: AgentProviderId, accountId: string | undefined): AgentModelOption[] | null {
@@ -546,7 +561,7 @@ export class ProviderAccounts {
   }
 
   pool(provider: AgentProviderId): StoredProviderAccountPool | null {
-    return this.#support(provider) ? this.#store.pool(provider) : null;
+    return this.#support(provider) && poolsProviderAccounts(provider) ? this.#store.pool(provider) : null;
   }
 
   readonly setPool = Effect.fn("ProviderAccounts.setPool")(function* (
@@ -559,6 +574,8 @@ export class ProviderAccounts {
     const name = providerLabel(provider);
     if (provider === "acp" || !this.#support(provider))
       return yield* accountFailure(sourceText("error.provider.accountsUnsupported", { provider: name }));
+    if (enabled && !poolsProviderAccounts(provider))
+      return yield* accountFailure(sourceText("error.provider.accountPoolUnsupported", { provider: name }));
     const known = new Set([DEFAULT_PROVIDER_ACCOUNT_ID, ...this.#store.list(provider).map((account) => account.id)]);
     yield* this.#store
       .setPool(
@@ -890,6 +907,7 @@ export class ProviderAccounts {
           if (limit) this.#host.usageChanged(limit);
           const models = yield* this.#host.readModels(client);
           if (models && this.#states.has(account.id)) {
+            if (!isDeepStrictEqual(this.#models.get(account.id), models)) this.#modelsRevision += 1;
             this.#models.set(account.id, models);
             this.#host.changed();
             if (this.#host.modelsListed) yield* this.#host.modelsListed(provider, account.id);
@@ -906,6 +924,10 @@ export class ProviderAccounts {
   ) {
     const running = this.#host.agentClient(account.provider, account.id);
     if (running) return yield* this.#storeUsage(account, running, yield* this.#host.readUsage(running, model));
+    if (homeSupport(account.provider)?.usageLeavesSession) {
+      const reading = this.#usage.get(account.id)?.limit ?? null;
+      return reading && !usageWindowResetSince(reading, 0) ? reading : null;
+    }
     const cli = this.#host.cli(account.provider);
     if (!cli) return null;
     return yield* Effect.acquireUseRelease(
@@ -1046,7 +1068,7 @@ export class ProviderAccounts {
     this.#codeResults.delete(accountId);
     this.#usage.delete(accountId);
     this.#usageGates.delete(accountId);
-    this.#models.delete(accountId);
+    if (this.#models.delete(accountId)) this.#modelsRevision += 1;
   }
 
   #usageGate(accountId: string): UsageReadGate {
