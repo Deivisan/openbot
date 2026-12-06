@@ -15,9 +15,9 @@
 // envelope, table round-trip) live in quality-gates.ts gates 3, 11 and 12.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const BUN = process.execPath;
 const ROOT = join(import.meta.dir, "..", "..", "..");
@@ -29,31 +29,33 @@ const SOCKET = join(CONTROL_DIR, "control.sock");
 const FREE_MODEL = process.env.OPENBOT_HEADLESS_MODEL ?? "opencode/deepseek-v4.1-flash-free";
 const PROVIDER = process.env.OPENBOT_HEADLESS_PROVIDER ?? "opencode";
 const PROMPT =
-  process.env.OPENBOT_HEADLESS_TURN_TEXT ??
-  "Reply with exactly: headless bun turn ok. Do not use any tools.";
+  process.env.OPENBOT_HEADLESS_TURN_TEXT ?? "Reply with exactly: headless bun turn ok. Do not use any tools.";
 const TOOL_PROMPT =
   process.env.OPENBOT_HEADLESS_TOOL_TEXT ??
   "Use your shared database tools to create a shared table named probe_free_turn with one text column note, insert the row hello bun tools into it, then reply done.";
 
 rmSync(WORK, { recursive: true, force: true });
-mkdirSync(USER_DATA, { recursive: true });
 mkdirSync(CONTROL_DIR, { mode: 0o700, recursive: true });
+mkdirSync(USER_DATA, { recursive: true });
+const CREDENTIALS = process.env.OPENBOT_HEADLESS_CREDENTIALS;
+const KEY = process.env.OPENBOT_HEADLESS_KEY;
+if (CREDENTIALS && KEY) {
+  // Test-only: reuse an existing provider credential in this throwaway userData.
+  copyFileSync(KEY, join(USER_DATA, "secret-storage.key"));
+  copyFileSync(CREDENTIALS, join(USER_DATA, "openbot-provider-credentials-v1.json"));
+}
 
 const bootStart = Date.now();
-const child = spawn(
-  BUN,
-  [join(SRC, "main.ts")],
-  {
-    env: {
-      ...process.env,
-      OPENBOT_HEADLESS_USER_DATA: USER_DATA,
-      OPENBOT_HEADLESS_CONTROL_DIR: CONTROL_DIR,
-      OPENBOT_HEADLESS_MODEL: FREE_MODEL,
-      OPENBOT_HEADLESS_PROVIDER: PROVIDER,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  } as never,
-);
+const child = spawn(BUN, [join(SRC, "main.ts")], {
+  env: {
+    ...process.env,
+    OPENBOT_HEADLESS_USER_DATA: USER_DATA,
+    OPENBOT_HEADLESS_CONTROL_DIR: CONTROL_DIR,
+    OPENBOT_HEADLESS_MODEL: FREE_MODEL,
+    OPENBOT_HEADLESS_PROVIDER: PROVIDER,
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+} as never);
 let output = "";
 child.stdout.on("data", (chunk: Buffer) => (output += chunk));
 child.stderr.on("data", (chunk: Buffer) => (output += chunk));
@@ -202,22 +204,45 @@ function opencodePids(): number[] {
   return pids;
 }
 
-async function sendAndWait(text: string): Promise<{ replyMs: number | null; replyText: string | null; acpChildren: number[] }> {
+async function sendAndWait(
+  text: string,
+): Promise<{ replyMs: number | null; replyText: string | null; acpChildren: number[] }> {
   const sendStart = Date.now();
-  const receipt = await call("POST", `/v1/agents/${agent!.id}/messages`, { text, clientMessageId: randomUUID() }, token);
+  const receipt = await call(
+    "POST",
+    `/v1/agents/${agent!.id}/messages`,
+    { text, clientMessageId: randomUUID() },
+    token,
+  );
   if (receipt.status !== 202 || !receipt.json?.messageId) {
-    return { replyMs: null, replyText: `send failed: ${receipt.status} ${JSON.stringify(receipt.json).slice(0, 200)}`, acpChildren: [] };
+    return {
+      replyMs: null,
+      replyText: `send failed: ${receipt.status} ${JSON.stringify(receipt.json).slice(0, 200)}`,
+      acpChildren: [],
+    };
   }
-  // The receipt messageId is the client idempotency id; the thread's turn id — what the
-  // assistant reply carries — is the delivery id (ipc-queue.ts QueuedMessageReceipt).
-  const turnId = (receipt.json.deliveries?.[0]?.id as string | undefined) ?? (receipt.json.messageId as string);
+  // The receipt id is not the thread turn when the agent-creation turn is still in
+  // flight: find OUR message in the conversation and use the turnId it landed on.
+  let turnId: string | null = null;
   let acpChildren: number[] = [];
+  let lastConversation: unknown = null;
+  for (let waited = 0; !turnId && waited < 10_000; waited += 250) {
+    const conversation = (await call("GET", `/v1/agents/${agent!.id}/conversation`, null, token)).json;
+    const mine = threadMessages(conversation).find((message) => message.author === "user" && message.text === text);
+    // The queued message can be listed a moment before the server assigns its turn.
+    if (mine?.turnId) turnId = mine.turnId as string;
+    else await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!turnId) {
+    return { replyMs: null, replyText: `message not found in conversation`, acpChildren: [] };
+  }
   for (let elapsed = 0; elapsed < 180_000; elapsed = Date.now() - sendStart) {
     const children = [...new Set([...childPids(child.pid ?? 0), ...opencodePids()])].filter(
       (pid) => (pssOf(pid) ?? 0) > 20,
     );
     if (children.length > 0) acpChildren = children;
     const conversation = (await call("GET", `/v1/agents/${agent!.id}/conversation`, null, token)).json;
+    lastConversation = conversation;
     // Only the completed final answer closes the turn: thought/commentary items share
     // the turn id, the final answer is always `${turnId}:assistant` (itemType final_answer).
     const reply = threadMessages(conversation).find(
@@ -235,8 +260,31 @@ async function sendAndWait(text: string): Promise<{ replyMs: number | null; repl
     }
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
+  const sample = threadMessages(lastConversation)
+    .slice(-6)
+    .map((m) => ({
+      author: m.author ?? m.senderMemberId,
+      id: m.id,
+      turnId: m.turnId,
+      itemType: m.itemType,
+      text: typeof m.text === "string" ? m.text.slice(0, 120) : undefined,
+    }));
+  console.error("DEBUG conversation tail:", JSON.stringify(sample));
   return { replyMs: null, replyText: null, acpChildren };
 }
+
+// --- wait for the creation turn ("Say ready and nothing else.") to finish -------------------
+// Sending while it runs queues our message into the same turn, so the reply we read could
+// be the creation answer. Wait for its final_answer before measuring a turn of our own.
+for (let waited = 0; waited < 120_000; waited += 500) {
+  const conversation = (await call("GET", `/v1/agents/${agent!.id}/conversation`, null, token)).json;
+  const done = threadMessages(conversation).some(
+    (message) => message.author === "assistant" && message.itemType === "final_answer",
+  );
+  if (done) break;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+await new Promise((resolve) => setTimeout(resolve, 1500));
 
 // --- turn 1: plain reply ---------------------------------------------------------------------
 const first = await sendAndWait(PROMPT);

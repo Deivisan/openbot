@@ -19,11 +19,11 @@
 // Safety: never point this at the real userData while the Electron server runs.
 // Defaults: ~/.config/openbot-headless-test and /run/openbot-headless-test.
 
-import { homedir } from "node:os";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { request as httpRequest } from "node:http";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
 
 const MIB = 1024 * 1024;
@@ -69,13 +69,10 @@ try {
 // owns — probe it first and refuse if it answers.
 if (existsSync(socketPath)) {
   const answered = await new Promise<boolean>((resolve) => {
-    const request = httpRequest(
-      { socketPath, method: "GET", path: "/v1/status", host: "openbot" },
-      (response) => {
-        response.resume();
-        response.on("end", () => resolve(response.statusCode === 200));
-      },
-    );
+    const request = httpRequest({ socketPath, method: "GET", path: "/v1/status", host: "openbot" }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode === 200));
+    });
     request.setTimeout(1000, () => {
       request.destroy();
       resolve(false);
@@ -90,22 +87,22 @@ if (existsSync(socketPath)) {
   rmSync(socketPath, { force: true });
 }
 
+import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
+import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
+import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
+import { AgentService } from "../../../src/backend/agent-service";
+import { AgentStore } from "../../../src/backend/agent-store";
+import { MailboxStore } from "../../../src/backend/mailbox-store";
+import { OpenBotDatabase } from "../../../src/backend/openbot-database";
 // --- real repository modules (loaded through the electron cache shim) -------------
-import { createCentralAuthManager, centralAuthApiUrl } from "../../../src/main/account-service-access";
+import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
+import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
+import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
 import { TeamApiServer } from "../../../src/main/team-api-server";
 import { TeamStore } from "../../../src/main/team-store";
-import { OpenBotDatabase } from "../../../src/backend/openbot-database";
-import { AgentStore } from "../../../src/backend/agent-store";
-import { MailboxStore } from "../../../src/backend/mailbox-store";
-import { AgentService } from "../../../src/backend/agent-service";
-import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
-import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
-import { spawnAgentDatabaseHostBun } from "./headless-database-host";
-import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
-import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
-import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
 import { HeadlessBrowserHost } from "./headless-browser-host";
+import { spawnAgentDatabaseHostBun } from "./headless-database-host";
 import { HeadlessRemoteHost } from "./headless-remote-host";
 
 // --- memory: native ServerMemory semantics (server-memory.ts:96-101, :199-204) ------
@@ -175,10 +172,7 @@ const providerCredentials = new ProviderCredentialStore(
 );
 const credentialLoadError = await Effect.runPromise(providerCredentials.load() as never);
 if (credentialLoadError) {
-  console.warn(
-    "OpenBot could not read the provider key file. It was left unchanged.",
-    String(credentialLoadError),
-  );
+  console.warn("OpenBot could not read the provider key file. It was left unchanged.", String(credentialLoadError));
 }
 
 // --- shared tables (real supervisor + REAL host child, spawned under Bun) --------------
@@ -298,7 +292,7 @@ const hostStatus = () => {
 
 const serverMode = new ServerMode({
   environment: { controlSocketPath: socketPath, setupPagePort: null },
-  version: "0.0.3-headless",
+  version: "0.0.4-headless",
   centralAuth: centralAuth as never,
   host: {
     getStatus: hostStatus,
@@ -338,7 +332,7 @@ await Effect.runPromise(serverMode.listen() as never).catch((error) => {
   console.error("The control socket failed:", String(error));
   process.exit(1);
 });
-console.log(`openbot-headless 0.0.3-headless`);
+console.log(`openbot-headless 0.0.4-headless`);
 console.log(`api=${centralAuthApiUrl()}`);
 console.log(`control socket: ${socketPath}`);
 teamApiPort = await Effect.runPromise(teamApi.start() as never).catch((error) => {

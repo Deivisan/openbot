@@ -22,9 +22,9 @@
 //               entry as a Bun child, stdio protocol) answers create/insert/select.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { join } from "node:path";
 
 const BUN = process.execPath;
 const ROOT = join(import.meta.dir, "..", "..", "..");
@@ -50,8 +50,12 @@ function systemOverhead(name: string, run: () => Promise<string>): Promise<boole
 }
 
 rmSync(WORK, { recursive: true, force: true });
-mkdirSync(USER_DATA, { recursive: true });
+// server-mode (>= 0.82) requires a private runtime directory (0700). Create the
+// work dir first with the mode, then the userData inside it: mkdirSync does not
+// chmod a directory that already exists.
 mkdirSync(CONTROL_DIR, { mode: 0o700, recursive: true });
+chmodSync(CONTROL_DIR, 0o700);
+mkdirSync(USER_DATA, { recursive: true });
 
 // --- gate 1: Bun pin -------------------------------------------------------------------
 report("1 PIN", "Bun is exactly 1.4.5", Bun.version === "1.4.5", `found ${Bun.version}`);
@@ -82,7 +86,12 @@ for (const name of modules) {
     }
   }
 }
-report("2 LOAD", "all real server modules import", loaded.length === modules.length, `${loaded.length}/${modules.length}`);
+report(
+  "2 LOAD",
+  "all real server modules import",
+  loaded.length === modules.length,
+  `${loaded.length}/${modules.length}`,
+);
 
 // --- gate 3+4: real cipher round-trip and manager restore --------------------------------
 await systemOverhead("setup", async () => {
@@ -164,7 +173,9 @@ await systemOverhead("tables", async () => {
     dispose: () => void;
   };
   await Effect.runPromise(service.execute("gates-agent", "CREATE TABLE gates_probe (note TEXT NOT NULL)", []));
-  await Effect.runPromise(service.execute("gates-agent", "INSERT INTO gates_probe (note) VALUES (?)", ["hello bun host"]));
+  await Effect.runPromise(
+    service.execute("gates-agent", "INSERT INTO gates_probe (note) VALUES (?)", ["hello bun host"]),
+  );
   const read = (await Effect.runPromise(service.query("SELECT note FROM gates_probe", []))) as {
     ok?: boolean;
     value?: { rows: unknown[][] };
@@ -222,9 +233,15 @@ await systemOverhead("boot", async () => {
   report("5 BOOT", "control socket answers within 10 s", Boolean(status) && bootMs <= 10_000, `${bootMs} ms`);
 
   if (status) {
-    const hasAll = ["version", "account", "server", "memory_level", "memory_limit", "memory_available", "turn_limit"].every(
-      (key) => status!.has(key),
-    );
+    const hasAll = [
+      "version",
+      "account",
+      "server",
+      "memory_level",
+      "memory_limit",
+      "memory_available",
+      "turn_limit",
+    ].every((key) => status!.has(key));
     const limitBytes = Number(status.get("memory_limit") ?? 0);
     const turnLimit = Number(status.get("turn_limit") ?? 0);
     const bytesOk = limitBytes > 1_000_000_000; // the native dialect is BYTES, not MiB
