@@ -11,6 +11,7 @@
 // boot dies; cleanups are silent no-ops; queries return null; actions refuse.
 
 import { Effect } from "effect";
+import type { BrowserControlState, BrowserDisplayState } from "@openbot/contracts/ipc";
 
 function refuse(name: string): never {
   throw new Error(`browser tools are not available on the headless host (${name})`);
@@ -60,11 +61,16 @@ export class HeadlessBrowserHost {
   isPrivate(): boolean {
     return false;
   }
-  getControlState(): { userControl: false } {
-    return { userControl: false };
+  // These two shapes are consumed by the team API (`/browser/control` and
+  // `/browser/display`) and by the app's polling, so they must match the
+  // contracts: an empty state, not `{ userControl: false }` / `{ visible: false }`
+  // (which made route-browser crash on `state.sessions.some` and
+  // `display.tabs.filter` and answer 500 with no browser).
+  getControlState(): BrowserControlState {
+    return { sessions: [] };
   }
-  getDisplayState(): { visible: false } {
-    return { visible: false };
+  getDisplayState(): BrowserDisplayState {
+    return { tabs: [], activeTabId: null };
   }
 
   // --- actions: refuse ---------------------------------------------------------------
