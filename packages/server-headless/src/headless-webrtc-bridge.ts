@@ -123,6 +123,15 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
   readonly #hosts = new Map<string, HostState>();
   #disposed = false;
 
+  constructor() {
+    super();
+    // Each connected peer adds "disconnected"/"closed" handlers per connection and
+    // removes them on teardown; with more than 10 peers the Node default cap would
+    // log a spurious MaxListenersExceededWarning. The listeners are bounded by the
+    // number of live peers, so lift the cap instead of hugging the default.
+    this.setMaxListeners(0);
+  }
+
   // --- lifecycle ---------------------------------------------------------------------
 
   readonly start = Effect.fn("HeadlessTeamWebRtcBridge.start")(function* (this: HeadlessTeamWebRtcBridge) {
