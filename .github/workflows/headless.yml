@@ -1,0 +1,56 @@
+name: headless
+
+# The headless host layer (packages/server-headless) is additive and has its own gates.
+# None of them use a provider, an account or the network, so they run on every change
+# that can move the host's feet — and they are not part of the `ci.yml` lanes yet.
+on:
+  push:
+    branches: [main, "headless-server-mode-*"]
+    paths:
+      - "packages/server-headless/**"
+      - "packages/contracts/src/**"
+      - "src/main/**"
+      - "src/backend/**"
+      - "bun.lock"
+      - ".github/workflows/headless.yml"
+  pull_request:
+    paths:
+      - "packages/server-headless/**"
+      - "packages/contracts/src/**"
+      - "src/main/**"
+      - "src/backend/**"
+      - "bun.lock"
+      - ".github/workflows/headless.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: headless-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: headless gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      # --ignore-scripts keeps the Electron download out of the job; the gates apply the
+      # repo's own electron stub themselves (quality-gates.ts, ensureElectronStub).
+      - name: Install
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Quality gates (boot, parity, latency, cipher, tables)
+        run: bun packages/server-headless/scripts/quality-gates.ts
+
+      - name: WebRTC bridge (4 channels, framing, 200 KB payload)
+        run: bun packages/server-headless/scripts/webrtc-bridge-check.ts
+
+      - name: Remote host (register, ticket, hello, ready, reconnect)
+        run: bun packages/server-headless/scripts/headless-remote-host-check.ts

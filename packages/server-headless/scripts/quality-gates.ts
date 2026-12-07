@@ -24,15 +24,31 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const BUN = process.execPath;
 const ROOT = join(import.meta.dir, "..", "..", "..");
 const SRC = join(ROOT, "packages", "server-headless", "src");
-const WORK = "/tmp/opencode/headless-gates";
+const WORK = join(tmpdir(), "openbot-headless-gates");
 const USER_DATA = join(WORK, "user");
 const CONTROL_DIR = WORK;
 const SOCKET = join(CONTROL_DIR, "control.sock");
+
+// Bun resolves `electron` from node_modules/electron/index.js, which exports the binary
+// path instead of the API. The headless host needs the stub the repo ships, so apply the
+// alias here instead of documenting a manual step with a machine-specific absolute path.
+// Reversible: the original file is kept next to it.
+function ensureElectronStub(root: string): void {
+  const entry = join(root, "node_modules", "electron", "index.js");
+  const stub = join(root, "packages", "server-headless", "src", "electron-stub.cjs");
+  if (!existsSync(entry) || !existsSync(stub)) return;
+  const current = readFileSync(entry, "utf8");
+  if (current.includes("electron-stub.cjs")) return;
+  const original = `${entry}.electron-original`;
+  if (!existsSync(original)) writeFileSync(original, current);
+  writeFileSync(entry, `module.exports = require(${JSON.stringify(stub)});\n`);
+}
 
 const results: Array<{ gate: string; name: string; pass: boolean; detail: string }> = [];
 function report(gate: string, name: string, pass: boolean, detail: string): void {
@@ -56,6 +72,7 @@ rmSync(WORK, { recursive: true, force: true });
 mkdirSync(CONTROL_DIR, { mode: 0o700, recursive: true });
 chmodSync(CONTROL_DIR, 0o700);
 mkdirSync(USER_DATA, { recursive: true });
+ensureElectronStub(ROOT);
 
 // --- gate 1: Bun pin -------------------------------------------------------------------
 report("1 PIN", "Bun is exactly 1.4.5", Bun.version === "1.4.5", `found ${Bun.version}`);

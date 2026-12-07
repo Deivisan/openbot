@@ -180,19 +180,23 @@ directory.
 
 ### The Electron alias (how to apply and revert)
 
-Bun resolves `electron` from its global cache, not from `node_modules`. The shim:
+Bun resolves `electron` from `node_modules/electron/index.js` (or its global cache when
+the package is not hoisted). That entry exports the binary path, not the API, so the
+headless host cannot import the real server modules without the stub.
+
+**`scripts/quality-gates.ts` applies the alias itself** (`ensureElectronStub`): it
+rewrites `node_modules/electron/index.js` to `require` this repo's
+`src/electron-stub.cjs`, keeps the original as `index.js.electron-original`, and is a
+no-op when it is already applied. No absolute path, no manual step.
+
+For a manual run outside the gates, use the repo path, not a machine path:
 
 ```sh
-CACHE=$(bun pm cache dir)/electron@<version>@@@1   # e.g. electron@45.3.4@@@1
-cp "$CACHE/index.js" "$CACHE/index.js.electron-original"   # once
-printf 'module.exports = require("/home/deivi/Projetos/openbot/packages/server-headless/src/electron-stub.cjs");\n' > "$CACHE/index.js"
+STUB="$PWD/packages/server-headless/src/electron-stub.cjs"
+ENTRY="$PWD/node_modules/electron/index.js"
+[ -f "$ENTRY.electron-original" ] || cp "$ENTRY" "$ENTRY.electron-original"
+printf 'module.exports = require("%s");\n' "$STUB" > "$ENTRY"
 ```
 
-Revert:
-
-```sh
-cp "$CACHE/index.js.electron-original" "$CACHE/index.js"
-```
-
-The same shim exists at `node_modules/electron/index.js` (with the original saved as
-`index.js.electron-original`). Both are local, reversible, and outside git.
+Revert: `cp "$ENTRY.electron-original" "$ENTRY"`. Both files are local, reversible, and
+outside git.
