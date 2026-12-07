@@ -1,6 +1,6 @@
 # Billing D1
 
-Status: `compare` in production (`BILLING_D1_MODE`, sample 4, backfill 2000 rows). `off` in
+Status: `read` in production since 2026-12-06 (`BILLING_D1_MODE`, sample 4, backfill 2000 rows). `off` in
 `env.test` and `env.preview`. The main D1 (`openbot-auth`, binding `DB`) is the source of truth for
 the billing tables in every mode except `write`. In `write`, `BILLING_DB` is the truth after the
 cutover.
@@ -293,8 +293,8 @@ E2E counts per request. They are not measured after a deploy.
 
 | Mode | Main D1 queries/min removed | Main D1 rows written/day removed |
 | --- | --- | --- |
-| `compare` (now) | 0 | 0 |
-| `read` | about 815 balance reads, plus the activity reads | 0: writes and the capture stay on the main D1 |
+| `compare` | 0 | 0 |
+| `read` (now) | about 815 balance reads, plus the activity reads | 0: writes and the capture stay on the main D1 |
 | `write` | all billing statements and the capture rows (one truth read per request goes to `BILLING_DB`) | all billing writes, plus about 1.4 to 3.5 million capture and copy rows |
 
 In the E2E, one `GET /v1/me/credits` reads about 104 rows on the main D1 in `compare` and about 4
@@ -317,7 +317,8 @@ billing truth database (the main D1, or `BILLING_DB` in `write`). Only the perso
 | Ledger, grants, holds, purchases | billing truth D1 | each spend, hold, transfer, redeem, grant and webhook |
 | Personal wallet: `balance_tenths`, `welcome_tenths`, `expiring_tenths`, `expiring_at`, `welcome_issued` | copy in the `AccountLive` object of the user (table `billing_copy`, 1 row) | display only (`getState(userId, "replica")`) |
 | Copy time: `read_at` (time of the truth read), `stale_at` (stale mark) | same row | freshness |
-| Locked currency, server wallets, member roles, plan entitlements, activity | D1, as before | display and decisions |
+| Locked currency, member roles, plan entitlements, activity | D1, as before | display and decisions |
+| Server wallet list of `GET /v1/me/credits` | replica, and a 30 s Cache API entry with `SERVER_WALLET_CACHE` `on` ([server wallet cache](wallet-token-reads.md#server_wallet_cache)) | display only |
 | Last answer for an outage | Cache API and an isolate memo (`truth-answers`, key `billing-wallet:<user>`), at most 60 s old | answer when the object does not answer |
 
 A spend never reads the copy. The debit SQL checks the balance in the same statement that writes
@@ -423,8 +424,9 @@ From `.openbot-build/billing-object/report.json` (17 checks, all pass):
 
 ### Gaps before a switch to `read`
 
-- Only the personal wallet moves. Server wallets, the locked currency, member roles and limits, and
-  plan entitlements still read D1 in each `GET /v1/me/credits`. Hosted plan and entitlement reads
+- Only the personal wallet moves. Server balances, the locked currency, member roles and limits, and
+  plan entitlements still read D1 in each `GET /v1/me/credits`. The server wallet list can come from
+  the [server wallet cache](wallet-token-reads.md#server_wallet_cache). Hosted plan and entitlement reads
   are not in the copy.
 - Writers without a notice: admin scripts, D1 consoles, a restore, and a migration that changes
   credit rows. Their changes show after at most 120 s.

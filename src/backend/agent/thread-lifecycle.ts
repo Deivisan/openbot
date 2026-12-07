@@ -24,7 +24,7 @@ import { createOpenBotLogger } from "@openbot/logging";
 import { Deferred, Effect, Result, Schema, Semaphore } from "effect";
 import { type AgentClient, type AgentProvider, ProviderStoppedError } from "../agent-client";
 import type { AgentStore } from "../agent-store";
-import { codexTakesDynamicSubagentTools } from "../cli";
+import { codexTakesDynamicSubagentTools, codexTakesMcpToolListChanged } from "../cli";
 import type { ProviderSession } from "../database/provider-sessions";
 import { providerCheckTimeoutMs } from "../disk-restore";
 import { causeHelpers } from "../effect-boundary";
@@ -66,7 +66,7 @@ import type { ContextCompaction } from "./context-compaction";
 import type { ConversationRuntime } from "./conversation-runtime";
 import { agentNamesById } from "./delivery-content";
 import {
-  developerInstructions,
+  developerInstructionParts,
   memoryContext,
   type SectionTeammates,
   type VaultContents,
@@ -137,8 +137,10 @@ export const CODEX_FEATURES_CONFIG = {
 } as const;
 
 function codexFeaturesConfig(cliVersion: string | undefined) {
-  if (cliVersion === undefined || codexTakesDynamicSubagentTools(cliVersion)) return CODEX_FEATURES_CONFIG;
-  const { "features.multi_agent_v2_dynamic_tools": _unknownBeforeCodex162, ...knownFeatures } = CODEX_FEATURES_CONFIG;
+  if (cliVersion === undefined || codexTakesMcpToolListChanged(cliVersion)) return CODEX_FEATURES_CONFIG;
+  const { "features.mcp_tool_list_changed": _unknownBeforeCodex164, ...featuresBeforeCodex164 } = CODEX_FEATURES_CONFIG;
+  if (codexTakesDynamicSubagentTools(cliVersion)) return featuresBeforeCodex164;
+  const { "features.multi_agent_v2_dynamic_tools": _unknownBeforeCodex162, ...knownFeatures } = featuresBeforeCodex164;
   return knownFeatures;
 }
 
@@ -1126,7 +1128,7 @@ export class ThreadLifecycle {
     agent: AgentSummary,
     client: AgentClient,
   ) {
-    const file = this.#instructionsFileInTurns(client) ? (yield* this.#instructionsFile(agent, client)).file : null;
+    const file = this.#claudeTurnContext(client) ? (yield* this.#instructionsFile(agent, client)).file : null;
     return JSON.stringify([
       this.#sectionTeammates(agent.id),
       this.#passwordVaultConnected(),
@@ -1134,7 +1136,7 @@ export class ThreadLifecycle {
     ]);
   }).bind(this);
 
-  #instructionsFileInTurns(client: AgentClient): boolean {
+  #claudeTurnContext(client: AgentClient): boolean {
     return client.provider === "claude" && client.turnContext === true;
   }
 
@@ -1335,7 +1337,8 @@ export class ThreadLifecycle {
       memoriesInTurns: memoryEnabled && client.turnContext === true,
       teammatesInTurns: client.turnContext === true,
       savedLoginsInTurns: client.turnContext === true,
-      instructionsFileInTurns: this.#instructionsFileInTurns(client),
+      instructionsFileInTurns: this.#claudeTurnContext(client),
+      agentContextInTurns: this.#claudeTurnContext(client),
       sectionTeammates: section,
       homeSkills,
       workspaceSkills,
@@ -1362,7 +1365,7 @@ export class ThreadLifecycle {
       instructionsFileName: instructionsFile.fileName,
       instructionsFile: instructionsFile.file,
     };
-    const instructions = developerInstructions(
+    const { instructions, agentContext } = developerInstructionParts(
       agent,
       sharedRoot,
       memories,
@@ -1377,6 +1380,7 @@ export class ThreadLifecycle {
           sectionTeammates: section,
           savedLogins: options.passwordVault,
           ...(options.instructionsFileInTurns ? { instructionsFile: options.instructionsFile } : {}),
+          ...(options.agentContextInTurns ? { agentContext: agentContext.join("\n") } : {}),
           ...(options.responseStyle === "natural" && client.provider === "claude" ? { turnStyleReminder: true } : {}),
         }
       : { developerInstructions: instructions };
@@ -1551,11 +1555,11 @@ export class ThreadLifecycle {
     client: AgentClient,
     externalThreadId: string,
   ) {
-    if (client.provider !== "codex" || this.#conversation.openClientFor(externalThreadId) === client) return true;
+    if (this.#conversation.openClientFor(externalThreadId) === client) return true;
     const agent = this.#store.list().find((candidate) => candidate.id === agentId);
     if (!agent) return false;
     const publicThreadId = this.#conversation.publicThreadId(agentId, externalThreadId);
-    if (!(yield* this.hasCurrentToolsEffect(this.#sessionAgent(agent, publicThreadId), client, externalThreadId)))
+    if (!(yield* this.#hasCurrentSessionTools(this.#sessionAgent(agent, publicThreadId), client, externalThreadId)))
       return false;
     const resumed = yield* Effect.result(
       Effect.acquireUseRelease(

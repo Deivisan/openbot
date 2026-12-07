@@ -297,7 +297,7 @@ stored home, so its clients go to the entry with it.
 
 ## Regional Signal machines
 
-Four Leaseweb VPS machines give hosts far from Helsinki a nearer Signal and TURN relay. Each is a
+Five Leaseweb VPS machines give hosts far from Helsinki a nearer Signal and TURN relay. Each is a
 home like `a` and `b`, but it never holds the entry while `a` or `b` answers.
 
 | Home | Machine | Address | Names | Place |
@@ -306,8 +306,9 @@ home like `a` and `b`, but it never holds the entry while `a` or `b` answers.
 | `au` | `openbot-signal-au` (Leaseweb VPS 12728295, SYD-12, same reference) | `23.106.243.56` | `signal-au`, `turn-au` | Sydney |
 | `sg` | `openbot-signal-sg` (Leaseweb VPS 12731038, `ap-southeast-1`, same reference) | `172.255.212.149` | `signal-sg`, `turn-sg` | Singapore |
 | `sfo` | `openbot-signal-us-2` (Leaseweb VPS 12737284, SFO-12) | `108.62.160.3` | `signal-sfo`, `turn-sfo` | San Jose |
+| `jp` | `openbot-signal-jp` (Leaseweb VPS 12737308, `ap-northeast-1`, Japan account) | `23.81.40.73` | `signal-jp`, `turn-jp` | Tokyo |
 
-The AU plan has a 5 TB monthly traffic pack, and the US, SG and SFO plans have 30 TB. Only the outgoing
+The AU plan has a 5 TB monthly traffic pack, and the US, SG, SFO and JP plans have 30 TB. Only the outgoing
 traffic counts against it: Leaseweb bills a VPS on its outgoing traffic only, and calculates the
 surcharge at the end of each month
 ([Metering and Billing](https://kb.leaseweb.com/kb/network/network-metering-and-billing/)). The page
@@ -364,6 +365,14 @@ a listed home take their rendezvous home again at their next ticket, with the sa
 check. Use it after you add [workers](architecture/signal-capacity.md#workers) to a machine, so
 that the hosts of its main process spread over the workers. Set it back to `""` after the move. An
 unknown ID is ignored.
+
+Rebalance: `REMOTE_SIGNAL_REBALANCE_HOMES` (a comma list of home IDs, empty by default) changes the
+go-away drain of a listed home. When a host reports a listed home as `failedSignalUrl` and that home
+answers `/health/ready` in 2 s, the Worker does not mark the home as failed and uses the normal rules.
+A host for which the home is still near keeps it and its socket; a host with a nearer home moves
+there. Use it to move hosts to a new near home: set the variable, then drain the home with
+`/admin/go-away`. Keep it set until the next restart of that home, because the drain stays on until
+then, and set it back to `""` after. An unknown ID is ignored.
 
 Country rule: `REMOTE_SIGNAL_HOME_COUNTRIES` (`CC=id+id`, with `request.cf.country`) replaces the
 distance rule for the hosts in a listed country. Production sets `CN=us+sfo`: on 2026-11-18, TCP tests
