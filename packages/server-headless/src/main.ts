@@ -252,6 +252,9 @@ const teamApi = new TeamApiServer({
   agents: agentService as never,
   mailbox: mailbox as never,
   browser: browser as never,
+  // The routine-check-scripts routes only need list/get (routine-check-scripts-v1);
+  // AgentService already owns the store, so the headless host gets the capability free.
+  routineRunPlaces: agentService.routineRecords as never,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------

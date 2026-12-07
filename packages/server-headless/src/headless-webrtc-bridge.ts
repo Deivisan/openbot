@@ -21,6 +21,7 @@ import { EventEmitter } from "node:events";
 import { decodeSignalServerMessage } from "@openbot/contracts/signal-protocol/decode";
 import {
   type IceServer,
+  SIGNAL_HOME_WATCH_CAPABILITY,
   SIGNAL_PROTOCOL_VERSION,
   type SignalClientMessage,
   type SignalServerMessage,
@@ -630,8 +631,12 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       const phase = connection.connectionState;
       if (process.env.DEBUG_SIGNAL) log(`[pc] ${state.connectionId} -> ${phase} ice=${connection.iceConnectionState} gather=${connection.iceGatheringState}`);
       if (phase === "connected") {
+        // The peer subscribes to pathRestored to clear its own path state; without it a
+        // transient loss stayed "lost" forever inside TeamWebRtcHostPeer.
+        const restored = state.pathLost;
         state.pathLost = false;
         this.#reportConnected(state);
+        if (restored) this.emit("pathRestored", state.peerId);
       } else if (phase === "failed" || phase === "disconnected") {
         if (state.connected && !state.pathLost) {
           state.pathLost = true;

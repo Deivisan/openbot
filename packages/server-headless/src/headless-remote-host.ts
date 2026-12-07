@@ -23,6 +23,14 @@ import { TeamWebRtcHostGateway } from "../../../src/main/team-webrtc-host-gatewa
 import type { TeamWebRtcBridge } from "../../../src/main/team-webrtc-bridge";
 import { HeadlessTeamWebRtcBridge } from "./headless-webrtc-bridge";
 
+/** ws:// -> http:// and wss:// -> https://, the same rule as `signalHttpOrigin` in
+ * src/main/telegram-files.ts. Duplicated so this module stays off the messaging stack. */
+function signalHttpOrigin(signalUrl: string): string {
+  const url = new URL(signalUrl);
+  url.protocol = url.protocol === "ws:" ? "http:" : "https:";
+  return url.origin;
+}
+
 /** The slice of `TeamStore` this module uses (see team-store.ts:382,390,419). */
 export interface HeadlessRemoteHostStore {
   readonly configured: boolean;
@@ -108,6 +116,20 @@ export class HeadlessRemoteHost {
           .issueRemoteHostTicket(hostId, failedSignalUrl === undefined ? {} : { failedSignalUrl })
           .pipe(toRemoteWorkflowError) as never,
       renewalRefused: (cause: unknown) => isFinalClientError(cause),
+      // The native host probes the Signal home and moves away after three failed
+      // /health/ready answers (229c0895ae). Without this callback the headless host
+      // stayed pinned to a dead home until the socket itself dropped.
+      signalUrlAnswers: (signalUrl: string) =>
+        Effect.promise(async () => {
+          try {
+            const response = await fetch(`${signalHttpOrigin(signalUrl)}/health/ready`, {
+              signal: AbortSignal.timeout(10_000),
+            });
+            return response.ok;
+          } catch {
+            return false;
+          }
+        }),
       onSignalRecoveryFailure: (error: Error, reason: string) => {
         this.#set({ phase: "error", signalReady: false, message: `Signal ${reason}: ${error.message}` });
       },
