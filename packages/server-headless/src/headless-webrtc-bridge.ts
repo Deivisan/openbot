@@ -41,6 +41,8 @@ const MAXIMUM_FRAME_BYTES = 64 * 1024;
 const SIGNAL_RECONNECT_MIN_MS = 1_000;
 const SIGNAL_RECONNECT_MAX_MS = 30_000;
 const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
+const SIGNAL_RATE_LIMIT_HOLD_MS = 60_000;
+const SIGNAL_HOLD_SPREAD_MS = 5_000;
 const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "permission_denied"]);
 const TERMINAL_CLOSE_CODES = new Set([4000]);
 const DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES = 1024 * 1024;
@@ -84,6 +86,7 @@ interface HostState {
   closed: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   attempts: number;
+  retryAt: number;
   signalChain: Promise<void>;
   /**
    * Set while the gateway moves this host to another Signal home: the close of the old
@@ -186,6 +189,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       closed: false,
       reconnectTimer: null,
       attempts: 0,
+      retryAt: 0,
       signalChain: Promise.resolve(),
       move: null,
     };
@@ -361,13 +365,13 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
     socket.addEventListener("open", () => {
       if (host.closed || host.socket !== socket) return;
-      host.attempts = 0;
       const hello: SignalClientMessage = {
         type: "hello",
         version: SIGNAL_PROTOCOL_VERSION,
         peer: "host",
         token: host.resumeToken ?? host.token,
         multiplex: true,
+        goAway: true,
       };
       socket.send(JSON.stringify(hello));
     });
@@ -396,6 +400,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     socket.addEventListener("close", (event) => {
       if (host.socket !== socket) return;
       host.socket = null;
+      if (event.code === 1008 && (refusal === null || refusal === "rate_limited"))
+        host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
       const terminal = TERMINAL_CLOSE_CODES.has(event.code);
       this.emit("signalClosed", host.peerId, String(event.code ?? 1006), terminal);
       if (host.closed) return;
@@ -417,7 +423,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
   #scheduleReconnect(host: HostState): void {
     if (host.closed || this.#disposed || host.reconnectTimer) return;
-    const delay = Math.min(SIGNAL_RECONNECT_MAX_MS, SIGNAL_RECONNECT_MIN_MS * 2 ** host.attempts);
+    const holdMs = host.retryAt - Date.now();
+    const backoff =
+      Math.min(SIGNAL_RECONNECT_MAX_MS, SIGNAL_RECONNECT_MIN_MS * 2 ** host.attempts) * (0.5 + Math.random() / 2);
+    const delay = Math.max(holdMs > 0 ? holdMs + Math.random() * SIGNAL_HOLD_SPREAD_MS : 0, backoff);
     host.attempts += 1;
     host.reconnectTimer = setTimeout(() => {
       host.reconnectTimer = null;
@@ -457,6 +466,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     switch (message.type) {
       case "ready": {
         host.resumeToken = message.resumeToken;
+        host.attempts = 0;
         this.#settleMove(host);
         host.iceServers = message.iceServers ?? [];
         if (message.connectionId === null) {
@@ -623,6 +633,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         return;
       }
       case "error": {
+        if (message.code === "rate_limited") host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
         const terminal = TERMINAL_SIGNAL_CODES.has(message.code);
         this.emit("error", host.peerId, message.code, message.message, terminal);
         if (terminal) this.#settleMove(host, new Error(message.message));
