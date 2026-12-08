@@ -40,6 +40,7 @@ const CHANNEL_KINDS: TeamWebRtcChannel[] = ["rpc", "events", "files", "desktop"]
 const MAXIMUM_FRAME_BYTES = 64 * 1024;
 const SIGNAL_RECONNECT_MIN_MS = 1_000;
 const SIGNAL_RECONNECT_MAX_MS = 30_000;
+const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
 const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "permission_denied"]);
 const TERMINAL_CLOSE_CODES = new Set([4000]);
 const DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES = 1024 * 1024;
@@ -83,6 +84,7 @@ interface HostState {
   closed: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   attempts: number;
+  signalChain: Promise<void>;
   /**
    * Set while the gateway moves this host to another Signal home: the close of the old
    * socket must not schedule a reconnect, and the caller waits for the next `ready`.
@@ -184,6 +186,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       closed: false,
       reconnectTimer: null,
       attempts: 0,
+      signalChain: Promise.resolve(),
       move: null,
     };
     this.#hosts.set(input.peerId, host);
@@ -380,11 +383,13 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         return;
       }
       if (!message) return;
-      void this.#handleSignal(host, message).catch((error) => {
+      host.signalChain = host.signalChain.then(() => this.#handleSignalTimed(host, message)).catch((error) => {
         refusal = errorText(error);
         if (process.env.DEBUG_SIGNAL)
           log(`[signal!] ${message.type} threw: ${errorText(error)}\n${error instanceof Error ? error.stack : ""}`);
-        this.#failSignal(host, "protocol_error", errorText(error));
+        const target = "connectionId" in message ? this.#connectionFor(host, message.connectionId) : null;
+        if (target) this.#failPeer(host, target, errorText(error));
+        else this.#failSignal(host, "protocol_error", errorText(error));
       });
     });
 
@@ -419,6 +424,22 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       this.#openSignal(host);
     }, delay);
     host.reconnectTimer.unref?.();
+  }
+
+  #handleSignalTimed(host: HostState, message: SignalServerMessage): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The Signal message did not finish within 30 s.")), SIGNAL_HANDLER_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    return Promise.race([this.#handleSignal(host, message), timeout]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  #failPeer(host: HostState, connection: Connection, message: string): void {
+    this.emit("error", host.peerId, "protocol_error", message, false);
+    this.#closeConnection(host, connection, true);
   }
 
   #failSignal(host: HostState, code: string, message: string): void {
@@ -582,7 +603,13 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         };
         if (process.env.DEBUG_SIGNAL) log(`[ice<-] ${target.connectionId} ${message.candidate}`);
         if (!target.connection?.remoteDescription) target.pendingCandidates.push(candidate);
-        else await target.connection.addIceCandidate(candidate);
+        else {
+          try {
+            await target.connection.addIceCandidate(candidate);
+          } catch (error) {
+            if (process.env.DEBUG_SIGNAL) log(`[ice!] ${target.connectionId} ${errorText(error)}`);
+          }
+        }
         return;
       }
       case "ice-restart": {
