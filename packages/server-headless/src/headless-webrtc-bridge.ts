@@ -22,7 +22,9 @@ import { decodeSignalServerMessage } from "@openbot/contracts/signal-protocol/de
 import {
   type IceServer,
   SIGNAL_HOME_WATCH_CAPABILITY,
+  SIGNAL_NO_READY_CLOSE_CODE,
   SIGNAL_PROTOCOL_VERSION,
+  SIGNAL_TURN_REFRESH_INTERVAL_MS,
   type SignalClientMessage,
   type SignalServerMessage,
 } from "@openbot/contracts/signal-protocol/messages";
@@ -43,6 +45,7 @@ const SIGNAL_RECONNECT_MAX_MS = 30_000;
 const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
 const SIGNAL_RATE_LIMIT_HOLD_MS = 60_000;
 const SIGNAL_HOLD_SPREAD_MS = 5_000;
+const SIGNAL_READY_DEADLINE_MS = 30_000;
 const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "host_busy"]);
 const TERMINAL_CLOSE_CODES = new Set([4000]);
 const DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES = 1024 * 1024;
@@ -85,6 +88,8 @@ interface HostState {
   connections: Map<string, Connection>;
   closed: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  readyTimer: ReturnType<typeof setTimeout> | null;
+  turnRefreshTimer: ReturnType<typeof setTimeout> | null;
   attempts: number;
   retryAt: number;
   signalChain: Promise<void>;
@@ -188,6 +193,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       connections: new Map(),
       closed: false,
       reconnectTimer: null,
+      readyTimer: null,
+      turnRefreshTimer: null,
       attempts: 0,
       retryAt: 0,
       signalChain: Promise.resolve(),
@@ -374,6 +381,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         goAway: true,
       };
       socket.send(JSON.stringify(hello));
+      this.#armReadyDeadline(host, socket);
     });
 
     socket.addEventListener("message", (event) => {
@@ -400,6 +408,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     socket.addEventListener("close", (event) => {
       if (host.socket !== socket) return;
       host.socket = null;
+      this.#clearReadyDeadline(host);
+      this.#clearTurnRefresh(host);
       if (event.code === 1008 && (refusal === null || refusal === "rate_limited"))
         host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
       const terminal = TERMINAL_CLOSE_CODES.has(event.code);
@@ -451,6 +461,50 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     this.#closeConnection(host, connection, true);
   }
 
+  #clearReadyDeadline(host: HostState): void {
+    if (host.readyTimer) clearTimeout(host.readyTimer);
+    host.readyTimer = null;
+  }
+
+  #armReadyDeadline(host: HostState, socket: WebSocket): void {
+    this.#clearReadyDeadline(host);
+    host.readyTimer = setTimeout(() => {
+      host.readyTimer = null;
+      if (host.closed || host.socket !== socket) return;
+      host.socket = null;
+      try {
+        socket.close(1000, "No ready");
+      } catch (error) {
+        if (process.env.DEBUG_SIGNAL) log(`[ready!] ${errorText(error)}`);
+      }
+      this.emit("signalClosed", host.peerId, SIGNAL_NO_READY_CLOSE_CODE, false);
+      this.#scheduleReconnect(host);
+    }, SIGNAL_READY_DEADLINE_MS);
+    host.readyTimer.unref?.();
+  }
+
+  #armTurnRefresh(host: HostState, delay: number): void {
+    if (host.turnRefreshTimer) clearTimeout(host.turnRefreshTimer);
+    host.turnRefreshTimer = setTimeout(() => {
+      host.turnRefreshTimer = null;
+      if (host.closed) return;
+      const socket = host.socket;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
+        return;
+      }
+      this.#sendSignal(host, { type: "turn-refresh", version: SIGNAL_PROTOCOL_VERSION, connectionId: null });
+      this.#armReadyDeadline(host, socket);
+      this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
+    }, delay);
+    host.turnRefreshTimer.unref?.();
+  }
+
+  #clearTurnRefresh(host: HostState): void {
+    if (host.turnRefreshTimer) clearTimeout(host.turnRefreshTimer);
+    host.turnRefreshTimer = null;
+  }
+
   #failSignal(host: HostState, code: string, message: string): void {
     this.emit("error", host.peerId, code, message, false);
     try {
@@ -467,10 +521,23 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       case "ready": {
         host.resumeToken = message.resumeToken;
         host.attempts = 0;
+        this.#clearReadyDeadline(host);
         this.#settleMove(host);
         host.iceServers = message.iceServers ?? [];
         if (message.connectionId === null) {
+          for (const connection of host.connections.values()) {
+            try {
+              if (connection.connection) {
+                connection.connection.setConfiguration({ iceServers: this.#iceConfiguration(host) });
+                await this.#flushCandidates(connection);
+              }
+            } catch (error) {
+              if (process.env.DEBUG_SIGNAL) log(`[ready!] ${connection.connectionId} ${errorText(error)}`);
+              this.#failPeer(host, connection, errorText(error));
+            }
+          }
           this.emit("signalReady", host.peerId);
+          this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
           return;
         }
         const connection = host.connections.get(message.connectionId);
@@ -482,6 +549,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       }
       case "host-waiting": {
         host.resumeToken = message.resumeToken;
+        this.#clearReadyDeadline(host);
         this.emit("hostWaiting", host.peerId, message.capabilities?.includes(SIGNAL_HOME_WATCH_CAPABILITY) === true);
         return;
       }
@@ -856,6 +924,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     this.#settleMove(host, new Error(reason));
     if (host.reconnectTimer) clearTimeout(host.reconnectTimer);
     host.reconnectTimer = null;
+    this.#clearReadyDeadline(host);
+    this.#clearTurnRefresh(host);
     for (const state of [...host.connections.values()]) this.#closeConnection(host, state, true);
     this.emit("disconnected", host.peerId);
     const socket = host.socket;
