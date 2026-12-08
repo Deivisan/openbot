@@ -71,7 +71,7 @@ const work = mkdtempSync(join(tmpdir(), "openbot-skills-check-"));
 try {
   const workspace = join(work, "agent-workspace");
   mkdirSync(workspace, { recursive: true });
-  const agent = { id: "agent-probe", name: "Probe", workspacePath: workspace } as never;
+  const agent = { id: "agent-probe", name: "Probe", workspacePath: workspace, provider: "opencode" } as never;
   const library = new LocalSkillLibrary(join(work, "local-skills"), () => [agent]);
   const offlineAuth = {
     requestAuthorized: () => Promise.reject(new Error("offline check: no marketplace calls")),
@@ -178,7 +178,7 @@ async function call(port: number, path: string, token: string | null, body: unkn
 try {
   let port: number | null = null;
   const bootDeadline = Date.now() + 20_000;
-  while (Date.now() < bootDeadline && port === null) {
+  while (Date.now() < bootDeadline && port === null && child.exitCode === null) {
     const match = /team api: http:\/\/localhost:(\d+)/u.exec(output);
     if (match) port = Number(match[1]);
     else await new Promise((resolve) => setTimeout(resolve, 150));
@@ -268,7 +268,7 @@ try {
   report("boot skills over loopback HTTP", false, String(error).slice(0, 200));
 } finally {
   child.kill("SIGTERM");
-  await new Promise((resolve) => child.on("exit", resolve));
+  if (child.exitCode === null) await new Promise((resolve) => child.on("exit", resolve));
   rmSync(bootWork, { recursive: true, force: true });
 }
 rmSync(work, { recursive: true, force: true });
