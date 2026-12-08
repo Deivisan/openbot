@@ -96,9 +96,18 @@ import { MailboxStore } from "../../../src/backend/mailbox-store";
 import { OpenBotDatabase } from "../../../src/backend/openbot-database";
 // --- real repository modules (loaded through the electron cache shim) -------------
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
+import { githubSkillSource } from "../../../src/main/github-skill-source";
+import { LocalSkillLibrary } from "../../../src/main/local-skill-library";
+import { localSkillTools } from "../../../src/main/local-skill-tools";
+import {
+  DATA_SKILL_SLUG,
+  ManagedSkillService,
+  SKILL_CREATOR_SKILL_SLUG,
+} from "../../../src/main/managed-skill-service";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
+import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { TeamApiServer } from "../../../src/main/team-api-server";
 import { TeamStore } from "../../../src/main/team-store";
 import { HeadlessBrowserHost } from "./headless-browser-host";
@@ -160,6 +169,28 @@ await Effect.runPromise(store.initialize() as never).catch((error) => {
 });
 const mailbox = new MailboxStore(userData, store.sharedRoot, database);
 
+// --- managed skills (native: application-services.ts ManagedSkillService x3) --------
+// The packaged host resolves the sources from process.resourcesPath when packaged;
+// the headless host has no packaged resources, so it reads the repository tree
+// (import.meta.dir) and skips any skill whose source is absent instead of failing
+// every sync against a missing file.
+function managedSkill(folder: string, slug?: string): ManagedSkillService | null {
+  const sourcePath = join(import.meta.dir, "..", "..", "..", "resources", "managed-skills", folder, "SKILL.md");
+  if (!existsSync(sourcePath)) return null;
+  return new ManagedSkillService(sourcePath, undefined, undefined, slug ?? folder);
+}
+const managedSkills = [
+  managedSkill("openbot-site-hosting"),
+  managedSkill("openbot-skill-creator", SKILL_CREATOR_SKILL_SLUG),
+  managedSkill("openbot-data", DATA_SKILL_SLUG),
+].filter((skill): skill is ManagedSkillService => skill !== null);
+await Effect.runPromise(
+  Effect.all(
+    managedSkills.map((skill) => skill.syncAll(store.list())),
+    { concurrency: "unbounded", discard: true },
+  ),
+).catch((error) => console.warn("The managed skills did not sync.", String(error)));
+
 // --- provider credentials (real store: the encrypted envelope, no keyring) --------------
 // Native (application-services.ts:1615): ProviderCredentialStore over the userData file
 // with the secret-storage cipher. The cipher's Linux path is the obk1 file-key (pure
@@ -197,6 +228,13 @@ const tables = new AgentTables({
 } as never);
 
 // --- agents (real service: opencode over ACP with the real credential store) -----------
+// Skills are built after the agent service (native order in application-services.ts):
+// the service only calls back into them lazily, and neither constructor resolves agents.
+let skills: SkillMarketplaceService | undefined;
+function requireSkills(): SkillMarketplaceService {
+  if (!skills) throw new Error("Skills are still starting.");
+  return skills;
+}
 const browser = new HeadlessBrowserHost();
 const agentService = new AgentService({
   store,
@@ -220,7 +258,26 @@ const agentService = new AgentService({
   tables: tables as never,
   hostMemory,
   hostTurnLimits: { turnLimit: () => turnLimit(), agentTaskLimit: () => 16 },
+  prepareAgentWorkspace: (agent: never) =>
+    Effect.gen(function* () {
+      for (const skill of managedSkills) yield* skill.syncAgent(agent);
+    }),
+  localSkillTools: () => localSkillTools(requireSkills()),
 } as never);
+
+// Native (application-services.ts SkillMarketplaceService): central auth, the agent
+// roster, a runtime refresh that notifies the agent after every install change, the
+// local library under userData, and the GitHub reader over the platform fetch.
+skills = new SkillMarketplaceService(
+  centralAuth as never,
+  () => agentService.listAgents(),
+  (agentId) =>
+    agentService
+      .refreshAgentRuntime(agentId)
+      .pipe(Effect.ensuring(Effect.sync(() => agentService.notifySkillsChanged(agentId)))),
+  new LocalSkillLibrary(join(userData, "local-skills"), () => agentService.listAgents()),
+  githubSkillSource((url, init) => fetch(url, init)),
+);
 
 // --- team identity (real store) --------------------------------------------------------
 const teamStore = new TeamStore(join(userData, "openbot-team-server-v2.json"), null);
