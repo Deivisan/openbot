@@ -214,14 +214,16 @@ try {
     });
     return (await response.json().catch(() => [])) as Array<{ id: string; workspacePath?: string }>;
   };
-  const agentDeadline = Date.now() + 8_000;
-  while (Date.now() < agentDeadline && !agentId) {
-    const agents = await listAgents();
-    agentId = agents[0]?.id ?? null;
-    workspacePath = agents[0]?.workspacePath ?? null;
-    if (!agentId) await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  if (!agentId) {
+  const pollAgents = async (milliseconds: number): Promise<void> => {
+    const deadline = Date.now() + milliseconds;
+    while (Date.now() < deadline && !agentId) {
+      const agents = await listAgents();
+      agentId = agents[0]?.id ?? null;
+      workspacePath = agents[0]?.workspacePath ?? null;
+      if (!agentId) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  };
+  const createOverHttp = async (): Promise<void> => {
     const created = await call(port, "/v1/agents", token, {
       name: "Headless",
       description: "The headless skills check agent.",
@@ -239,7 +241,14 @@ try {
       created.status >= 200 && created.status < 300 && Boolean(agentId),
       `status=${created.status} body=${JSON.stringify(created.json).slice(0, 300)}`,
     );
-  }
+  };
+  // Creating over HTTP while the service is still initializing fails (500), so give
+  // the background initialization a long window first — it probes provider binaries
+  // and that probe is slow under load — and only fall back to HTTP afterwards.
+  await pollAgents(45_000);
+  if (!agentId) await createOverHttp();
+  if (!agentId) await pollAgents(30_000);
+  if (!agentId) await createOverHttp();
   if (!agentId) {
     const agents = await listAgents();
     agentId = agents[0]?.id ?? null;
