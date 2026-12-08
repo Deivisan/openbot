@@ -168,6 +168,8 @@ async function call(port: number, path: string, token: string | null, body: unkn
     headers: {
       "Content-Type": "application/json",
       "OpenBot-Capabilities": CAPABILITIES,
+      "OpenBot-Protocol-Version": "1",
+      "OpenBot-App-Version": "0.1-headless",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body ?? {}),
@@ -201,7 +203,12 @@ try {
   const agentDeadline = Date.now() + 20_000;
   while (Date.now() < agentDeadline && !agentId) {
     const response = await fetch(`http://127.0.0.1:${port}/v1/agents`, {
-      headers: { Authorization: `Bearer ${token}`, "OpenBot-Capabilities": CAPABILITIES },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "OpenBot-Capabilities": CAPABILITIES,
+        "OpenBot-Protocol-Version": "1",
+        "OpenBot-App-Version": "0.1-headless",
+      },
     });
     const agents = (await response.json().catch(() => [])) as Array<{ id: string; workspacePath?: string }>;
     agentId = agents[0]?.id ?? null;
