@@ -39,7 +39,28 @@ export type TeamWebRtcChannel = "rpc" | "events" | "files" | "desktop";
 
 const DESKTOP_CHANNEL_LABEL = "openbot.remote-desktop.signal.v1";
 const CHANNEL_KINDS: TeamWebRtcChannel[] = ["rpc", "events", "files", "desktop"];
+/** Fallback frame ceiling when the connection exposes no SCTP message limit. */
 const MAXIMUM_FRAME_BYTES = 64 * 1024;
+
+/**
+ * The largest frame this peer may send, from the negotiated SCTP limit.
+ *
+ * Chromium's `RTCSctpTransport.maxMessageSize` is the REMOTE peer's advertised
+ * limit; werift stores that same value in `remoteMaxMessageSize` (its own
+ * `maxMessageSize` is the local advertised limit). Prefer the remote value,
+ * then the local one a werift version exposes under the spec name, then the
+ * 64 KiB ceiling the bridge used before. The framing encoder caps the result
+ * at the protocol maximum either way.
+ */
+export function negotiatedMaximumFrameBytes(
+  sctp: { remoteMaxMessageSize?: unknown; maxMessageSize?: unknown } | null | undefined,
+): number {
+  const remote = sctp?.remoteMaxMessageSize;
+  if (typeof remote === "number" && Number.isFinite(remote) && remote > 0) return Math.floor(remote);
+  const local = sctp?.maxMessageSize;
+  if (typeof local === "number" && Number.isFinite(local) && local > 0) return Math.floor(local);
+  return MAXIMUM_FRAME_BYTES;
+}
 const SIGNAL_RECONNECT_MIN_MS = 1_000;
 const SIGNAL_RECONNECT_MAX_MS = 30_000;
 const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
@@ -305,16 +326,18 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     channel: TeamWebRtcChannel,
     data: string | ArrayBuffer,
   ) {
-    const target = this.#channel(peerId, channel);
-    if (!target || target.readyState !== "open") throw new Error("The WebRTC channel is not open.");
-    const frames = encodeTeamWebRtcPayload(data, MAXIMUM_FRAME_BYTES);
+    const target = this.#target(peerId, channel);
+    if (!target || target.channel.readyState !== "open") throw new Error("The WebRTC channel is not open.");
+    const sctp = (target.connection as unknown as { sctp?: { remoteMaxMessageSize?: unknown; maxMessageSize?: unknown } | null })
+      .sctp;
+    const frames = encodeTeamWebRtcPayload(data, negotiatedMaximumFrameBytes(sctp));
     if (process.env.DEBUG_SIGNAL)
       console.log(
         `[bridge] send ${channel} frames=${frames.length} kind=${frames.map((f) => (typeof f === "string" ? "t" : "b")).join("")}`,
       );
     for (const frame of frames) {
-      yield* Effect.promise(() => this.#waitForDrain(target));
-      target.send(typeof frame === "string" ? frame : Buffer.from(frame));
+      yield* Effect.promise(() => this.#waitForDrain(target.channel));
+      target.channel.send(typeof frame === "string" ? frame : Buffer.from(frame));
     }
   }).bind(this);
 
@@ -342,10 +365,16 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     });
   }
 
-  #channel(peerId: string, kind: TeamWebRtcChannel): RTCDataChannel | null {
+  #target(
+    peerId: string,
+    kind: TeamWebRtcChannel,
+  ): { connection: RTCPeerConnection; channel: RTCDataChannel } | null {
     for (const host of this.#hosts.values()) {
       for (const connection of host.connections.values()) {
-        if (connection.peerId === peerId) return connection.channels.get(kind) ?? null;
+        if (connection.peerId !== peerId) continue;
+        const channel = connection.channels.get(kind);
+        if (!channel || !connection.connection) return null;
+        return { connection: connection.connection, channel };
       }
     }
     return null;

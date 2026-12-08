@@ -10,7 +10,7 @@ import { TEAM_PROTOCOL_V2_CHANNELS } from "@openbot/contracts/team-protocol/webr
 import { encodeTeamWebRtcPayload, TeamWebRtcPayloadDecoder } from "@openbot/team-client/webrtc-framing";
 import { Effect } from "effect";
 import { RTCPeerConnection } from "werift";
-import { HeadlessTeamWebRtcBridge } from "../src/headless-webrtc-bridge";
+import { HeadlessTeamWebRtcBridge, negotiatedMaximumFrameBytes } from "../src/headless-webrtc-bridge";
 
 const VERSION = 1;
 const HOST_TOKEN = "host-ticket-for-test";
@@ -47,6 +47,23 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+// Negotiated frame ceiling: the remote SCTP limit wins, then the local one
+// exposed under the spec name, then the historical 64 KiB fallback.
+const frameLimitCases: Array<[unknown, number]> = [
+  [{ remoteMaxMessageSize: 16_384 }, 16_384],
+  [{ remoteMaxMessageSize: 0, maxMessageSize: 32_768 }, 32_768],
+  [{ maxMessageSize: 131_072 }, 131_072],
+  [{ remoteMaxMessageSize: Number.POSITIVE_INFINITY }, 65_536],
+  [{}, 65_536],
+  [null, 65_536],
+  [undefined, 65_536],
+];
+for (const [sctp, expected] of frameLimitCases) {
+  const actual = negotiatedMaximumFrameBytes(sctp as never);
+  if (actual !== expected) throw new Error(`negotiatedMaximumFrameBytes(${JSON.stringify(sctp)}) = ${actual}, expected ${expected}`);
+}
+log("frame-limit=OK remote=16384B local=32768B fallback=65536B");
 
 // --- local signal server -------------------------------------------------------------
 
@@ -216,6 +233,7 @@ function nextClientPayload(milliseconds: number, label: string): Promise<Payload
   if (queued) return Promise.resolve(queued);
   return waitFor(new Promise<Payload>((resolve) => payloadWaiters.push(resolve)), milliseconds, label);
 }
+const rawFrameSizes: number[] = [];
 const decoders = new Map<string, TeamWebRtcPayloadDecoder>();
 const channels = new Map<string, import("werift").RTCDataChannel>();
 let openChannels = 0;
@@ -280,6 +298,7 @@ for (const label of CHANNEL_LABELS) {
       console.log(
         `[client] frame on ${label} ${typeof raw === "string" ? `text ${raw.length}` : `bin ${(raw as ArrayBuffer).byteLength}`}`,
       );
+    rawFrameSizes.push(typeof raw === "string" ? raw.length : (raw as ArrayBuffer).byteLength);
     const payload = decoder.push(raw);
     if (payload !== undefined) pushClientPayload({ channel: label, data: payload });
   };
@@ -328,11 +347,17 @@ log(`client<-host channel=${back.channel} bytes=${(back.data as string).length}`
 
 // Large payload: forces the binary framing path (multi-frame assembly).
 const big = "x".repeat(200_000);
+const framesBeforeBig = rawFrameSizes.length;
 await Effect.runPromise(bridge.send(received.peerId, "files", big));
 const bigBack = await nextClientPayload(10_000, "large payload");
 const bigText = typeof bigBack.data === "string" ? bigBack.data : new TextDecoder().decode(bigBack.data);
 if (bigText !== big) throw new Error(`large payload mismatch: ${bigText.length}`);
-log(`framing=OK large=${bigText.length} bytes`);
+// The werift client advertises a 64 KiB SCTP limit in its SDP, so the host must
+// frame at or below the negotiated limit (never above it, or the channel throws).
+const bigFrames = rawFrameSizes.slice(framesBeforeBig);
+if (bigFrames.length <= 1 || Math.max(...bigFrames) > 65_536)
+  throw new Error(`large payload framing wrong: ${bigFrames.length} frames, max ${Math.max(...bigFrames)} bytes`);
+log(`framing=OK large=${bigText.length} bytes frames=${bigFrames.length} maxFrame=${Math.max(...bigFrames)}`);
 
 const elapsed = Date.now() - startedAt;
 log(`total=${elapsed} ms`);
