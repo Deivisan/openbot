@@ -377,6 +377,10 @@ export const messages = {
   "server.settings.experimentalEmail": "E-mail",
   "server.settings.experimentalEmailDescription":
     "Toon de e-mailpagina aan alle leden en controleer de mailboxen op nieuwe mail. Als je het uitzet, blijven de accounts bewaard.",
+  "server.settings.experimentalEmailDefault": "Standaardmailbox",
+  "server.settings.experimentalEmailDefaultDescription":
+    "De e-mailpagina opent op deze mailbox. Apps van een eerdere release tonen alleen deze mailbox.",
+  "server.settings.experimentalMailboxEmpty": "Verbind eerst een mailbox.",
   "server.settings.agentDefaultsTitle": "Standaarden voor agents",
   "server.settings.threadsCard": "Threads en tijdzone",
   "server.settings.creditsCard": "Credits",
@@ -440,6 +444,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "Sydney",
   "server.settings.signalHomePlaceSingapore": "Singapore",
   "server.settings.signalHomePlaceTokyo": "Tokio",
+  "server.settings.signalHomePlaceSaoPaulo": "São Paulo",
   "server.settings.voiceModel.section": "Spraakherkenning",
   "server.settings.voiceModel.description":
     "Agents op deze server gebruiken dit model om het geluid van video’s zonder ondertiteling uit te schrijven.",

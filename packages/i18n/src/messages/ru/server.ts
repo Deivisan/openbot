@@ -372,6 +372,10 @@ export const messages = {
   "server.settings.experimentalEmail": "Почта",
   "server.settings.experimentalEmailDescription":
     "Показывать страницу «Почта» всем участникам и проверять ящики на новые письма. При выключении учётные записи сохраняются.",
+  "server.settings.experimentalEmailDefault": "Почтовый ящик по умолчанию",
+  "server.settings.experimentalEmailDefaultDescription":
+    "Страница почты открывается на этом ящике. Приложения прошлых версий показывают только этот ящик.",
+  "server.settings.experimentalMailboxEmpty": "Сначала подключите почтовый ящик.",
   "server.settings.agentDefaultsTitle": "Настройки агентов по умолчанию",
   "server.settings.threadsCard": "Ветки и часовой пояс",
   "server.settings.creditsCard": "Кредиты",
@@ -434,6 +438,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "Сидней",
   "server.settings.signalHomePlaceSingapore": "Сингапур",
   "server.settings.signalHomePlaceTokyo": "Токио",
+  "server.settings.signalHomePlaceSaoPaulo": "Сан-Паулу",
   "server.settings.voiceModel.section": "Распознавание речи",
   "server.settings.voiceModel.description":
     "Агенты на этом сервере используют эту модель, чтобы расшифровывать звук видео без субтитров.",
