@@ -20,6 +20,8 @@
     "@openbot/contracts": "workspace:*",
     "@openbot/logging": "workspace:*",
     "effect": "catalog:",
-    "werift": "0.29.0"
+    "fflate": "catalog:",
+    "werift": "0.29.0",
+    "yaml": "catalog:"
   }
 }

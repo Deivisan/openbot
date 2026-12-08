@@ -88,6 +88,7 @@ if (existsSync(socketPath)) {
 }
 
 import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
+import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { decodeRecord, requiredString } from "@openbot/contracts/ipc-decoding";
 import { defaultVoiceSettings } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
@@ -145,6 +146,13 @@ import { OnePasswordConnectorStore } from "../../../src/main/onepassword-connect
 import { EncryptedRecordStore } from "../../../src/main/password-managers/encrypted-record-store";
 import { PasswordManagersService } from "../../../src/main/password-managers/password-managers-service";
 import { managedProtonPassCli } from "../../../src/main/password-managers/proton-pass-cli-installer";
+import { localSkillLearner } from "../../../src/main/local-skill-learner";
+import { localSkillTools } from "../../../src/main/local-skill-tools";
+import {
+  DATA_SKILL_SLUG,
+  ManagedSkillService,
+  SKILL_CREATOR_SKILL_SLUG,
+} from "../../../src/main/managed-skill-service";
 import { ProtonPassDriver, protonPassRecordSchema } from "../../../src/main/password-managers/proton-pass-driver";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
 import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
@@ -155,6 +163,7 @@ import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/
 import { ServerMode } from "../../../src/main/server-mode";
 import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
 import { SignalIngress } from "../../../src/main/signal-ingress";
+import { SkillLearningPreferenceStore } from "../../../src/main/skill-learning-preference-store";
 import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { AGENT_CERTIFICATES_FILE, agentCertificateEnvironment } from "../../../src/main/system-certificates";
 import { TeamApiServer } from "../../../src/main/team-api-server";
@@ -307,6 +316,27 @@ const libraryFoldersService = new LibraryFoldersService({
   storage: storageUsage,
   agents: () => extrasAgentSource?.listAgents() ?? [],
 });
+// --- managed skills (native: application-services.ts ManagedSkillService x3) --------
+// The packaged host resolves the sources from process.resourcesPath when packaged;
+// the headless host has no packaged resources, so it reads the repository tree
+// (import.meta.dir) and skips any skill whose source is absent instead of failing
+// every sync against a missing file.
+function managedSkill(folder: string, slug?: string): ManagedSkillService | null {
+  const sourcePath = join(import.meta.dir, "..", "..", "..", "resources", "managed-skills", folder, "SKILL.md");
+  if (!existsSync(sourcePath)) return null;
+  return new ManagedSkillService(sourcePath, undefined, undefined, slug ?? folder);
+}
+const managedSkills = [
+  managedSkill("openbot-site-hosting"),
+  managedSkill("openbot-skill-creator", SKILL_CREATOR_SKILL_SLUG),
+  managedSkill("openbot-data", DATA_SKILL_SLUG),
+].filter((skill): skill is ManagedSkillService => skill !== null);
+await Effect.runPromise(
+  Effect.all(
+    managedSkills.map((skill) => skill.syncAll(store.list())),
+    { concurrency: "unbounded", discard: true },
+  ),
+).catch((error) => console.warn("The managed skills did not sync.", String(error)));
 
 // --- provider credentials (real store: the encrypted envelope, no keyring) --------------
 // Native (application-services.ts:1615): ProviderCredentialStore over the userData file
@@ -551,6 +581,19 @@ const tables = new AgentTables({
 } as never);
 
 // --- agents (real service: opencode over ACP with the real credential store) -----------
+// Skills are built after the agent service (native order in application-services.ts):
+// the service only calls back into them lazily, and neither constructor resolves agents.
+let skills: SkillMarketplaceService | undefined;
+function requireSkills(): SkillMarketplaceService {
+  if (!skills) throw new Error("Skills are still starting.");
+  return skills;
+}
+// Native (application-services.ts): the preference loads before the agent service so
+// the first turn already sees the saved mode (default: automatic).
+const skillLearning = new SkillLearningPreferenceStore(join(userData, "openbot-skill-learning-v1.json"));
+await Effect.runPromise(skillLearning.load() as never).catch((error) =>
+  console.warn("The skill-learning preference did not load.", String(error)),
+);
 const browser = new HeadlessBrowserHost();
 const agentService = new AgentService({
   store,
@@ -601,6 +644,16 @@ const agentService = new AgentService({
   sidebarLayout,
   libraryFolders: libraryFoldersService.forAgents(),
   dashboard: dashboardService.forAgents(),
+  prepareAgentWorkspace: (agent: never) =>
+    Effect.gen(function* () {
+      for (const skill of managedSkills) yield* skill.syncAgent(agent);
+    }),
+  localSkillTools: () => localSkillTools(requireSkills()),
+  reviewSkills: (agentId: string) => requireSkills().listInstalledForChatTags(agentId),
+  reviewSkillsFull: (agentId: string) =>
+    requireSkills().lockedSkillIds(agentId).pipe(Effect.map((ids) => ids.length >= INPUT_LIMITS.agentSkills)),
+  skillLearning: () => skillLearning.get().mode,
+  skillLearner: () => localSkillLearner(requireSkills()),
 } as never);
 extrasAgentSource = agentService as never;
 // Native (application-services.ts:3033-3035): store changes notify the agent
@@ -614,6 +667,29 @@ githubConnector.onAgentAccessChanged(() => {
   void Effect.runPromise(agentService.notifyGitHubConnectorChanged() as never).catch((error) =>
     console.warn("Provider tools did not refresh.", String(error)),
   );
+});
+
+// Native (application-services.ts SkillMarketplaceService): central auth, the agent
+// roster, a runtime refresh that notifies the agent after every install change, the
+// local library under userData, and the GitHub reader over the platform fetch.
+skills = new SkillMarketplaceService(
+  centralAuth as never,
+  () => agentService.listAgents(),
+  (agentId) =>
+    agentService
+      .refreshAgentRuntime(agentId)
+      .pipe(Effect.ensuring(Effect.sync(() => agentService.notifySkillsChanged(agentId)))),
+  new LocalSkillLibrary(join(userData, "local-skills"), () => agentService.listAgents()),
+  githubSkillSource((url, init) => fetch(url, init)),
+);
+
+// Native (application-services.ts): crossing the automatic boundary invalidates the
+// skill revision every agent cached; same-side changes are free.
+let skillRevision = skillLearning.get().mode === "automatic";
+skillLearning.onChange(({ mode }) => {
+  if ((mode === "automatic") === skillRevision) return;
+  skillRevision = mode === "automatic";
+  agentService.skillRevisionChanged();
 });
 
 // --- team identity (real store) --------------------------------------------------------
@@ -831,19 +907,12 @@ const messaging = new MessagingService({
 // Timezone: the native host passes its mutable server-timezone preference; the
 // headless host has no such preference store, so both import services keep their
 // constructor default (the device timezone via Intl) — honest, not invented.
-const skills = new SkillMarketplaceService(
-  centralAuth as never,
-  () => agentService.listAgents(),
-  (agentId) =>
-    agentService
-      .refreshAgentRuntime(agentId)
-      .pipe(Effect.ensuring(Effect.sync(() => agentService.notifySkillsChanged(agentId)))),
-  new LocalSkillLibrary(join(userData, "local-skills"), () => agentService.listAgents()),
-  githubSkillSource((url, init) => fetch(url, init)),
-);
+// The marketplace instance itself is the ONE created for issue #12 above
+// (lazy `skills` + requireSkills()): templates/imports reuse it instead of a
+// second SkillMarketplaceService over the same local library.
 const importSkillAccess = {
-  library: () => skills.requireLocalLibrary(),
-  installLocal: (input: never) => skills.installLocal(input),
+  library: () => requireSkills().requireLocalLibrary(),
+  installLocal: (input: never) => requireSkills().installLocal(input),
 };
 // Templates (native application-services.ts:3094-3104): auth and catalog are the
 // same manager outside the local-server-child variant, which the headless host is
@@ -855,8 +924,8 @@ const agentTemplates = new AgentTemplateService(
   centralAuth as never,
   agentService as never,
   {
-    listTemplateSkills: (agentId: string) => skills.listTemplateSkills(agentId),
-    installVersion: (input: never) => skills.installVersion(input),
+    listTemplateSkills: (agentId: string) => requireSkills().listTemplateSkills(agentId),
+    installVersion: (input: never) => requireSkills().installVersion(input),
     library: importSkillAccess.library,
     installLocal: importSkillAccess.installLocal,
   },
@@ -995,8 +1064,18 @@ teamApi = new TeamApiServer({
   // host only exposes them on hosted/server children (application-services.ts:3868),
   // and a headless host is one by construction.
   voiceTranscription: voiceTranscriptionForTeamApi(voice),
-  admin: { agentTemplates: agentTemplates as never, voiceModel: hostVoiceModel } as never,
   pushNotifications,
+  // Same skills instance top-level and under admin (native host-service passes both): the
+  // top-level slot feeds installed skills into chat tags; admin.skills unlocks the
+  // skills-admin / skill-library / github-skills routes. One merged admin object:
+  // templates (#18), voice model (#16) and skills/skill-learning (#12).
+  skills: requireSkills() as never,
+  admin: {
+    agentTemplates: agentTemplates as never,
+    voiceModel: hostVoiceModel,
+    skills: requireSkills() as never,
+    skillLearning: skillLearning as never,
+  } as never,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
