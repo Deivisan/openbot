@@ -131,6 +131,7 @@ type TeamApiAgentMethods = Pick<
   | "getUsage"
   | "getAnalytics"
   | "getHostAnalytics"
+  | "getServerRecap"
   | "listModels"
   | "listAgents"
   | "sidebarChatIds"
@@ -287,6 +288,9 @@ export interface TeamApiConnectors {
     | "setWhatsAppStatusReactions"
     | "setWhatsAppSenderReadOnly"
     | "setWhatsAppGroupEveryMessage"
+    | "whatsappAgentOverview"
+    | "connectWhatsAppAgent"
+    | "disconnectWhatsAppAgent"
   >;
 }
 
@@ -722,7 +726,7 @@ export interface TeamApiVoiceTranscription {
 
 export type TeamApiClientBrowser = Pick<
   ClientBrowserHub,
-  "setPresence" | "resolve" | "sessionEnded" | "subscribe" | "shares"
+  "setPresence" | "resolve" | "sessionEnded" | "connectionLost" | "connectionBack" | "subscribe" | "shares"
 >;
 
 export interface TeamApiWatchRelay {
@@ -794,6 +798,7 @@ export interface TeamApiOptions {
   browserView?: TeamApiBrowserView | undefined;
   remoteScreen?: TeamApiRemoteScreen | undefined;
   remoteControlAccess?: (() => RemoteControlAccess) | undefined;
+  localReaderId?: (() => string) | undefined;
   redeemCentralTicket?: (
     ticket: string,
     serverId: string,

@@ -238,6 +238,7 @@ export class AuthService {
         );
       }
 
+      const resend = latestChallenge !== null && latestChallenge > now - CHALLENGE_TTL_MS;
       const storeReviewCode = storeReviewCodeFor(dependencies.storeReviewSignIn, email);
       const code =
         storeReviewCode ??
@@ -262,7 +263,7 @@ export class AuthService {
       const delivery = dependencies.delivery;
       const deliveryResult = yield* Effect.result(
         delivery && storeReviewCode === null
-          ? delivery.send({ email, code, expiresAt }).pipe(Effect.mapError(safeDeliveryError))
+          ? delivery.send({ email, code, expiresAt }, { resend }).pipe(Effect.mapError(safeDeliveryError))
           : Effect.void,
       );
       if (Result.isFailure(deliveryResult)) {
@@ -719,7 +720,7 @@ export class AuthService {
     ): Effect.fn.Return<{ ticket: string; expiresAt: number }, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
       yield* authValidate(() => validateTeamServerId(serverId));
-      const user = yield* this.authenticate(sessionToken);
+      const user = yield* this.authenticate(sessionToken, "strict");
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       const now = dependencies.now();
       yield* this.#enforceRateLimit(`team-ticket:user:${user.id}`, 30, now);
@@ -772,7 +773,7 @@ export class AuthService {
       host?: MobileConnectHostBinding,
     ): Effect.fn.Return<{ ticket: string; expiresAt: number }, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
-      const user = yield* this.authenticateDesktopSession(sessionToken);
+      const user = yield* this.authenticateDesktopSession(sessionToken, "strict");
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       const now = dependencies.now();
       yield* this.#enforceRateLimit(`mobile-ticket:user:${user.id}`, 30, now);
@@ -859,7 +860,7 @@ export class AuthService {
       host: MobileConnectHostBinding,
     ): Effect.fn.Return<{ link: string; createdAt: number }, AuthWorkflowFailure, AuthDependencies> {
       const dependencies = yield* AuthDependencies;
-      const user = yield* this.authenticateDesktopSession(sessionToken);
+      const user = yield* this.authenticateDesktopSession(sessionToken, "strict");
       if (!user) return yield* new AuthServiceError(401, "unauthorized", "The session is invalid.");
       const now = dependencies.now();
       yield* this.#enforceRateLimit(`mobile-link:user:${user.id}`, 30, now);

@@ -397,6 +397,10 @@ export const messages = {
   "server.settings.experimentalEmail": "البريد",
   "server.settings.experimentalEmailDescription":
     "اعرض صفحة البريد لكل الأعضاء، وافحص صناديق البريد بحثًا عن رسائل جديدة. عند إيقافه تبقى الحسابات.",
+  "server.settings.experimentalEmailDefault": "صندوق البريد الافتراضي",
+  "server.settings.experimentalEmailDefaultDescription":
+    "تفتح صفحة البريد على صندوق البريد هذا. تعرض التطبيقات من إصدار سابق صندوق البريد هذا فقط.",
+  "server.settings.experimentalMailboxEmpty": "اربط صندوق بريد أولاً.",
   "server.settings.agentDefaultsTitle": "الإعدادات الافتراضية للوكلاء",
   "server.settings.threadsCard": "السلاسل والمنطقة الزمنية",
   "server.settings.creditsCard": "الأرصدة",
@@ -497,6 +501,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "سيدني",
   "server.settings.signalHomePlaceSingapore": "سنغافورة",
   "server.settings.signalHomePlaceTokyo": "طوكيو",
+  "server.settings.signalHomePlaceSaoPaulo": "ساو باولو",
   "server.settings.voiceModel.section": "التعرّف على الكلام",
   "server.settings.voiceModel.description":
     "يستخدم الوكلاء على هذا الخادم هذا النموذج لتفريغ صوت مقاطع الفيديو التي لا تحتوي على ترجمة نصية.",

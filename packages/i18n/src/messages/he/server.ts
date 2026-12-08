@@ -372,6 +372,10 @@ export const messages = {
   "server.settings.experimentalEmail": "דואר",
   "server.settings.experimentalEmailDescription":
     "הצג את דף הדואר לכל החברים, ובדוק אם יש דואר חדש בתיבות. כשמכבים אותו, החשבונות נשארים.",
+  "server.settings.experimentalEmailDefault": "תיבת דואר ברירת מחדל",
+  "server.settings.experimentalEmailDefaultDescription":
+    "דף האימייל נפתח בתיבה זו. אפליקציות מגרסה קודמת מציגות רק את התיבה הזו.",
+  "server.settings.experimentalMailboxEmpty": "חבר תיבת דואר תחילה.",
   "server.settings.agentDefaultsTitle": "ברירות מחדל של סוכנים",
   "server.settings.threadsCard": "שרשורים ואזור זמן",
   "server.settings.creditsCard": "קרדיטים",
@@ -471,6 +475,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "סידני",
   "server.settings.signalHomePlaceSingapore": "סינגפור",
   "server.settings.signalHomePlaceTokyo": "טוקיו",
+  "server.settings.signalHomePlaceSaoPaulo": "סאו פאולו",
   "server.settings.voiceModel.section": "זיהוי דיבור",
   "server.settings.voiceModel.description":
     "הסוכנים בשרת הזה משתמשים במודל הזה כדי לתמלל את הקול של סרטונים שאין להם כתוביות.",

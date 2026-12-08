@@ -3,14 +3,14 @@
 // "getMobileConnectHost" | "refreshRegistration">) until the real HostService wiring
 // lands. Status answers are honest: the host is not serving until that happens.
 
-import type { HostStatus } from "@openbot/contracts/ipc-team-host";
+import type { HostStatus } from "@openbot/contracts/ipc";
 
 export class HeadlessHostAdapter {
   #name: string | null = null;
 
   getStatus(): HostStatus {
     return {
-      phase: "signed_out" as const,
+      phase: "unconfigured",
       configured: false,
       enabledOnLaunch: false,
       serverId: null,
@@ -21,6 +21,7 @@ export class HeadlessHostAdapter {
       apiOnline: false,
       remoteDesktopReady: false,
       remoteDesktopScreenRecordingDenied: false,
+      remoteDesktopNeedsX11Session: false,
       remoteDesktopUnattended: false,
       remoteDesktopActiveSessions: 0,
       remoteDesktopMaxSessions: 0,

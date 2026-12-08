@@ -93,7 +93,23 @@ access to its agent. A card of an agent that they cannot see, or that the host d
 404; each other refused change is 400. Each route answers the full snapshot that the member can see.
 The same capability sends the `dashboard-changed` event with the number of cards that the member can see. The read is a passive route. A
 deleted agent loses its cards. A host without the capability reads as null, and a change is refused
-before any request. Mobile does not show the Dashboard. The instance transfer does not carry the cards.
+before any request. The instance transfer does not carry the cards.
+
+Mobile shows the Dashboard as a drawer tool (`apps/mobile/src/features/dashboard/`). As for Library,
+the row always shows; on a host without the capability the screen says that the server needs an update.
+The search shortcut shows only when the host has the capability. The screen shows the cards in one
+column, with two number cards in a row. A long press lifts a card: all cards collapse to one row with their title, the user drags the row to a new place, and the drop sends a
+`move` action. Moving, removing a card and "Ask the agent to
+update" show only with more than `view` access. The phone draws each chart card with the desktop
+`@openbot/charts` code in a WebView, so all chart types look the same as on the computer.
+`scripts/build-mobile-chart-view.ts` bundles `packages/charts/mobile-view/` into one HTML document
+with all CSS, JavaScript, the Inter font and the chart text of each language, and writes it to
+`chart-view-document.generated.ts`. The page has a Content Security Policy that permits no network
+request, and the WebView opens no link. The page reports its content height, so a legend below a chart
+is not cut. A touch does not end the hover state of a chart: a tap shows the tooltip of that point and
+keeps it until the next tap, a scroll, or a tap in another chart. The `check` CI job fails when the generated document is out of
+date; run `bun run mobile:build:chart-view` after a change to the charts, their text, the brand tokens
+or the shared UI styles. `bun run test:mobile-chart-view` draws each chart type in Chrome.
 
 The optional `machine-resources-v1` capability (`team-protocol/machine-resources-v1.ts`) adds the
 machine part at the top of Server settings › Storage, for an owner or admin only. `POST
@@ -1219,6 +1235,7 @@ host advertises a capability only when its `TeamApiAdmin` member exists.
 | `agent-new-chat-v1` | Whether the agent starts a new chat itself when its chat gets long. The read gives the agent's choice or the host default; a change saves the agent's choice. Protocol 9 only | `agentAdmin` |
 | `agent-plan-card-v1` | Whether the agent shows its plan before a long task; reads the value that applies on the host. Protocol 9 only | `agentAdmin` |
 | `agent-builtin-memory-v1` | Whether the agent uses OpenBot memory (`/v1/admin/agents/builtin-memory`, `/update`). When it is off, the agent gets no saved memories, its memory tools refuse, and the memory review saves no memories; saved memories stay. A user can then connect a memory app such as Mem0. Protocol 10 only | `agentAdmin` |
+| `agent-memory-source-v1` | The memory source of the agent: OpenBot, Off, Hindsight or Mem0 (`/v1/admin/agents/memory-source`, `/update`). An app source needs the agent's own MCP row `memory-<app>-<agentId>` with the app URL and an `#account-` sign-in; the host refuses another row with 400 and limits the row to no agent, so only the memory tools use it. The memory tools then save and find memories in the app; memories that OpenBot saved stay. Off writes the same `memory: false` as `agent-builtin-memory-v1`. Protocol 10 only | `agentAdmin` |
 | `agent-defaults-v1` | Server Settings › Agents of the host: the defaults of local scripts, the agent's own new chats and the plan card, the plan start time, the local script limit for each hour, the commit co-author line and "Steer agents while they work", and the own value of each visible agent. An update changes only the fields it sends; a choice sets `default`, `on` or `off` for a list of agents. Owners and admins only. Before it, these defaults were a local choice of the host. Protocol 9 only | `agentAdmin` |
 | `agent-fast-mode-v1` | Whether the agent asks for the fast service tier, and the host models that have one with the tier id (the released model list drops it). A member reads it with view access to the agent and changes it with manage access, as the model and effort. Protocol 9 only | `agentAdmin` |
 | `agent-speed-v1` | The speed of the agent: standard, fast or ultrafast. Its model list adds the Ultrafast tier ids and the Claude models, which `agent-fast-mode-v1` leaves out. A client that advertises it asks the user to confirm the price before it turns on a faster speed for a Claude agent. The access is that of `agent-fast-mode-v1`. A client uses it in place of `agent-fast-mode-v1` when the host has both. Protocol 9 only | `agentAdmin` |
@@ -1287,6 +1304,7 @@ host advertises a capability only when its `TeamApiAdmin` member exists.
 | `provider-default-v1` | Read and set the provider that a new agent of the host starts on | none: only the mobile app sends it |
 | `agent-access-v1` | Read and set the roles that give members access to agents (see [Roles](#roles)) | `hostAdmin` |
 | `server-audit-v1` | Read the changes to the members, roles and agent access of the server (see [Audit log](#audit-log)). Protocol 9 only | `hostAdmin` |
+| `server-recap-v1` | Read the Your Year with OpenBot recap of the server (see [Server recap](#server-recap)). Every member. Protocol 10 only | `agent` |
 | `discord-access-v1` | Read and set which Discord roles can use OpenBot in a Discord server; list its roles | `messaging` |
 | `events-v1` | Manage webhook routines, their secrets, and activity | `events` |
 | `routine-recovery-v1` | Read and set a routine's missed-run policy; read its runs with the missed occurrences | `events` |
@@ -1392,7 +1410,9 @@ Releases before `large-agent-lists-v1` decode at most 100 agents in a list. Whil
 with 426 `client_update_required`, and closes its event socket with 1008: at the capability
 declaration, or at the next event for a socket that was open before. `/v1/compatibility`, an attachment
 upload (`POST /v1/attachments`), an attachment delete and a message to an agent stay open: their answers
-have no agent list, and the mobile share extension (protocol 9) uses only these. The
+have no agent list, and the mobile share extension (protocol 9) uses only these to send to an agent.
+A share to a channel uses `/v1/channels/commands`, so such a host refuses it; the extension then offers
+to open the app, which sends it. The
 desktop shows its compatibility screen; the web client, mobile and the browser extension show the error
 text. The developer decided on 2026-11-30 to refuse these clients only on a host with more than 100
 agents; a host with 100 or fewer agents serves them as before.
@@ -1757,6 +1777,59 @@ event encoders at each hop (host peer, client transport, `remote-peer.ts`, SSE s
 loses the host while a restart waits treats it as the restart: desktop keeps the fast WebRTC retry
 instead of the `host_unavailable` wait for 10 minutes, and web tries again every 5 s for 3 minutes.
 `host-restart-toast.ts` shows the notice until the host is back, for 10 minutes at most.
+
+### Server recap
+
+`server-recap-v1` adds `POST /v1/recap` (`team-protocol/server-recap-v1.ts`, body `{ year }`). It is
+a passive route, and every member can read it. Each member gets a recap of their own use, not of the
+whole server. The host reads it from the host database in the usage report worker
+(`src/backend/database/server-recap.ts`):
+
+- Messages: the agent chat messages of the person (`senderMember` in `projection_thread_messages`,
+  with no routine, welcome, channel or chat app thread messages) and their channel posts (`author.id`
+  in `projection_channel_messages`). They give `userDaily`, `hourly` and `dayparts`.
+- Turns: the turns that these messages started. A chat message gives its `turn_id`, and a channel
+  post gives the `turnId` of each assignment with that post as `requestMessageId`
+  (`projection_channel_assignments`). Agents and models come from the `turn` rows of these turns in
+  `agent_usage_activity`, and tokens from their `agent_usage_records`. `daily` is the messages of
+  the person plus the agent replies (`assistant` rows) in these turns. The deck counts messages,
+  active days, weeks and the busiest day from `userDaily`.
+- Routines have no owner, so the recap counts the successful runs of the routines of the agents that
+  the person had turns with (`projection_routine_runs`) and of the channels where the person posted
+  (`projection_channel_routine_runs`).
+
+On the local desktop, the person is the signed-in reader (`channelActor`) or the signed-out `local`,
+and agent chat messages with no `senderMember` count too. Through the Team API, the person is the
+member of the session. When that member is the host's signed-in reader, the host owner on a joined
+client, the route uses the local person, so the messages typed on the host count too. The edition is
+`SERVER_RECAP_EDITION` in `ipc-server-recap.ts`: the 2026 recap starts on 2026-08-01, ends today or on
+2026-12-31, and the client shows it until 2027-02-01. Days and hours use the server timezone of
+`host-timezone-v1`, else UTC. The host reads the recap without each agent that the client protocol
+does not show: its turns, replies, models, tokens and Routines do not count. One worker read scans
+the message tables once and makes the recap of each member that is not disabled, and of the person
+who asks (`readServerRecaps`). The host keeps this batch for 15 minutes for the same timezone and
+hidden agents, so more members do not add more scans. One read runs at a time, so clients that ask
+together after a restart share one batch. When the worker fails, the request fails and the client
+tries again later; the recap does not run on the main thread. Another year gets 400
+`serverRecapUnavailable`, and a client without the capability gets 400 `serverRecapUnsupported`. The
+recap goes only to the member's client. The share card is a PNG that the client draws and downloads,
+and Post on X opens an X draft with the card text in the browser; the person sends it. Download video
+records a 15-second 1080 × 1920 animation of the recap on a canvas with `MediaRecorder`, in real
+time, and downloads it as MP4, or as WebM when the browser cannot record MP4
+(`packages/ui/src/features/wrapped/wrapped-video.ts`). The button is hidden when the browser has no
+`MediaRecorder`. A switch on the card removes the agent and Routine names from the card, the video
+and the text.
+
+The desktop app (`features/wrapped/`) and the web client show a sidebar card and a Server menu row
+only while the edition is open, the selected server has the capability, and the person used it on at
+least 3 days before today in the server timezone: 3 days of `userDaily` with a message
+(`recapShownFor` in `wrapped-story.ts`). The client loads the recap to decide, so neither entry shows before the recap
+loads or when it fails to load. The client tries a failed load again after 5 minutes, and loads a
+recap again after 1 hour, on window focus or on a 5-minute timer. Dismiss hides the card for that server and edition in local storage.
+The menu row stays.
+The deck and its cards are shared UI in `packages/ui/src/features/wrapped/`. Mobile does not show the
+recap yet. The video records in real time with `requestAnimationFrame`, so it stops while the window
+is hidden and jumps when the window shows again.
 
 ### Roles
 
@@ -2212,8 +2285,15 @@ the server as a joined server with `thisComputer: true`. `kind` stays `"remote"`
   and calls `HostService.publishLocalServer`: it gets Signal tickets, meets devices, and sends push
   notifications and Live Activity updates with that token, as a published host does. Its Team API
   stays on loopback for the desktop app. A device ticket names the child's owner member, so the
-  owner's phone acts as the owner. A sign-out or another account sends `unpublish`. A sign-in, and
-  each start, registers again. A start on this computer does not wait for the account service.
+  owner's phone acts as the owner. A sign-out or another account sends `unpublish`. The sign-in
+  state `loading`, and the state `error` with the issue `auth_api_unavailable`, do not: the child
+  keeps its token until the state settles (#19762). A sign-in, and each start, registers again. A
+  start on this computer does not wait for the account service. A failed registration is tried
+  again after 1 s, doubled each time up to 60 s with ±20 % jitter, or after the `Retry-After` of a
+  429 (at most 1 hour, as for the account session retry). A 4xx answer other than 408 and 429 stops
+  the retries. A retry that wakes after the child process ended, after the server was published,
+  or while no account is signed in does nothing. The wait does not hold the account step lock.
+  `bun scripts/local-server-publish-retry-e2e.ts` checks it with a real child process.
 - **Members and invitations.** The child has no account session, so the desktop app sends the member
   and invitation calls of a registered server to the account service with its own session
   (`RemoteTeamDirectory`, `isRegisteredThisComputer`), as for a WebRTC server. Before the

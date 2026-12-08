@@ -364,6 +364,10 @@ export const messages = {
   "server.settings.experimentalEmail": "E-mail",
   "server.settings.experimentalEmailDescription":
     "Mostra a página de E-mail a todos os membros e verifica as caixas de correio para ver se há mensagens novas. Ao desativar, as contas ficam.",
+  "server.settings.experimentalEmailDefault": "Caixa de correio predefinida",
+  "server.settings.experimentalEmailDefaultDescription":
+    "A página de e-mail abre nesta caixa. Apps de uma versão anterior mostram apenas esta caixa.",
+  "server.settings.experimentalMailboxEmpty": "Liga primeiro uma caixa de correio.",
   "server.settings.agentDefaultsTitle": "Padrões dos agentes",
   "server.settings.threadsCard": "Tópicos e fuso horário",
   "server.settings.creditsCard": "Créditos",
@@ -427,6 +431,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "Sydney",
   "server.settings.signalHomePlaceSingapore": "Singapura",
   "server.settings.signalHomePlaceTokyo": "Tóquio",
+  "server.settings.signalHomePlaceSaoPaulo": "São Paulo",
   "server.settings.voiceModel.section": "Reconhecimento de fala",
   "server.settings.voiceModel.description":
     "Os agentes deste servidor usam este modelo para transcrever o som de vídeos que não têm legendas.",

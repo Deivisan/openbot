@@ -361,6 +361,10 @@ export const messages = {
   "server.settings.experimentalEmail": "E-posta",
   "server.settings.experimentalEmailDescription":
     "E-posta sayfasını tüm üyelere gösterin ve posta kutularında yeni postaları denetleyin. Kapattığınızda hesaplar kalır.",
+  "server.settings.experimentalEmailDefault": "Varsayılan posta kutusu",
+  "server.settings.experimentalEmailDefaultDescription":
+    "E-posta sayfası bu posta kutusuyla açılır. Önceki sürümün uygulamaları yalnızca bu posta kutusunu gösterir.",
+  "server.settings.experimentalMailboxEmpty": "Önce bir posta kutusu bağla.",
   "server.settings.agentDefaultsTitle": "Ajan varsayılanları",
   "server.settings.threadsCard": "Mesaj dizileri ve saat dilimi",
   "server.settings.creditsCard": "Krediler",
@@ -423,6 +427,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "Sidney",
   "server.settings.signalHomePlaceSingapore": "Singapur",
   "server.settings.signalHomePlaceTokyo": "Tokyo",
+  "server.settings.signalHomePlaceSaoPaulo": "São Paulo",
   "server.settings.voiceModel.section": "Konuşma tanıma",
   "server.settings.voiceModel.description":
     "Bu sunucudaki ajanlar, altyazısı olmayan videoların sesini yazıya dökmek için bu modeli kullanır.",

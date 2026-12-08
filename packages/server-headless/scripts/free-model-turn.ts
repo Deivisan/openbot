@@ -25,7 +25,6 @@ const SRC = join(ROOT, "packages", "server-headless", "src");
 const WORK = "/tmp/opencode/headless-free-turn";
 const USER_DATA = join(WORK, "user");
 const CONTROL_DIR = WORK;
-const SOCKET = join(CONTROL_DIR, "control.sock");
 const FREE_MODEL = process.env.OPENBOT_HEADLESS_MODEL ?? "opencode/deepseek-v4.1-flash-free";
 const PROVIDER = process.env.OPENBOT_HEADLESS_PROVIDER ?? "opencode";
 const PROMPT =
@@ -300,7 +299,8 @@ if (existsSync(sharedDb)) {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(sharedDb, { readOnly: true });
     const rows = db.prepare("SELECT note FROM probe_free_turn").all() as Array<{ note: unknown }>;
-    toolRow = rows.length > 0 ? String(rows[0].note) : null;
+    const firstRow = rows[0];
+    toolRow = firstRow ? String(firstRow.note) : null;
     db.close();
   } catch {
     toolRow = null;

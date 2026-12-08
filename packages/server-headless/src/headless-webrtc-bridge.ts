@@ -22,7 +22,9 @@ import { decodeSignalServerMessage } from "@openbot/contracts/signal-protocol/de
 import {
   type IceServer,
   SIGNAL_HOME_WATCH_CAPABILITY,
+  SIGNAL_NO_READY_CLOSE_CODE,
   SIGNAL_PROTOCOL_VERSION,
+  SIGNAL_TURN_REFRESH_INTERVAL_MS,
   type SignalClientMessage,
   type SignalServerMessage,
 } from "@openbot/contracts/signal-protocol/messages";
@@ -40,8 +42,15 @@ const CHANNEL_KINDS: TeamWebRtcChannel[] = ["rpc", "events", "files", "desktop"]
 const MAXIMUM_FRAME_BYTES = 64 * 1024;
 const SIGNAL_RECONNECT_MIN_MS = 1_000;
 const SIGNAL_RECONNECT_MAX_MS = 30_000;
-const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "permission_denied"]);
+const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
+const SIGNAL_RATE_LIMIT_HOLD_MS = 60_000;
+const SIGNAL_HOLD_SPREAD_MS = 5_000;
+const SIGNAL_READY_DEADLINE_MS = 30_000;
+const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "host_busy"]);
 const TERMINAL_CLOSE_CODES = new Set([4000]);
+const DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES = 1024 * 1024;
+const SEND_DRAIN_TIMEOUT_MS = 60_000;
+const SEND_DRAIN_POLL_MS = 50;
 
 export interface HeadlessIncomingConnection {
   hostId: string;
@@ -79,7 +88,11 @@ interface HostState {
   connections: Map<string, Connection>;
   closed: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  readyTimer: ReturnType<typeof setTimeout> | null;
+  turnRefreshTimer: ReturnType<typeof setTimeout> | null;
   attempts: number;
+  retryAt: number;
+  signalChain: Promise<void>;
   /**
    * Set while the gateway moves this host to another Signal home: the close of the old
    * socket must not schedule a reconnect, and the caller waits for the next `ready`.
@@ -89,10 +102,6 @@ interface HostState {
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   } | null;
-}
-
-function channelLabel(kind: TeamWebRtcChannel): string {
-  return kind === "desktop" ? DESKTOP_CHANNEL_LABEL : TEAM_PROTOCOL_V2_CHANNELS[kind];
 }
 
 function channelKind(label: string): TeamWebRtcChannel | null {
@@ -180,7 +189,11 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       connections: new Map(),
       closed: false,
       reconnectTimer: null,
+      readyTimer: null,
+      turnRefreshTimer: null,
       attempts: 0,
+      retryAt: 0,
+      signalChain: Promise.resolve(),
       move: null,
     };
     this.#hosts.set(input.peerId, host);
@@ -299,8 +312,35 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       console.log(
         `[bridge] send ${channel} frames=${frames.length} kind=${frames.map((f) => (typeof f === "string" ? "t" : "b")).join("")}`,
       );
-    for (const frame of frames) target.send(frame);
+    for (const frame of frames) {
+      yield* Effect.promise(() => this.#waitForDrain(target));
+      target.send(typeof frame === "string" ? frame : Buffer.from(frame));
+    }
   }).bind(this);
+
+  #waitForDrain(channel: RTCDataChannel): Promise<void> {
+    if (channel.bufferedAmount <= DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + SEND_DRAIN_TIMEOUT_MS;
+      const check = (): void => {
+        if (channel.readyState !== "open") {
+          reject(new Error("The WebRTC channel closed while waiting for it to drain."));
+          return;
+        }
+        if (channel.bufferedAmount <= DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES) {
+          resolve();
+          return;
+        }
+        if (Date.now() >= deadline) {
+          reject(new Error("The WebRTC channel did not drain within 60 s."));
+          return;
+        }
+        const timer = setTimeout(check, SEND_DRAIN_POLL_MS);
+        timer.unref?.();
+      };
+      check();
+    });
+  }
 
   #channel(peerId: string, kind: TeamWebRtcChannel): RTCDataChannel | null {
     for (const host of this.#hosts.values()) {
@@ -328,15 +368,16 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
     socket.addEventListener("open", () => {
       if (host.closed || host.socket !== socket) return;
-      host.attempts = 0;
       const hello: SignalClientMessage = {
         type: "hello",
         version: SIGNAL_PROTOCOL_VERSION,
         peer: "host",
         token: host.resumeToken ?? host.token,
         multiplex: true,
+        goAway: true,
       };
       socket.send(JSON.stringify(hello));
+      this.#armReadyDeadline(host, socket);
     });
 
     socket.addEventListener("message", (event) => {
@@ -350,17 +391,23 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         return;
       }
       if (!message) return;
-      void this.#handleSignal(host, message).catch((error) => {
+      host.signalChain = host.signalChain.then(() => this.#handleSignalTimed(host, message)).catch((error) => {
         refusal = errorText(error);
         if (process.env.DEBUG_SIGNAL)
           log(`[signal!] ${message.type} threw: ${errorText(error)}\n${error instanceof Error ? error.stack : ""}`);
-        this.#failSignal(host, "protocol_error", errorText(error));
+        const target = "connectionId" in message ? this.#connectionFor(host, message.connectionId ?? null) : null;
+        if (target) this.#failPeer(host, target, errorText(error));
+        else this.#failSignal(host, "protocol_error", errorText(error));
       });
     });
 
     socket.addEventListener("close", (event) => {
       if (host.socket !== socket) return;
       host.socket = null;
+      this.#clearReadyDeadline(host);
+      this.#clearTurnRefresh(host);
+      if (event.code === 1008 && (refusal === null || refusal === "rate_limited"))
+        host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
       const terminal = TERMINAL_CLOSE_CODES.has(event.code);
       this.emit("signalClosed", host.peerId, String(event.code ?? 1006), terminal);
       if (host.closed) return;
@@ -382,13 +429,76 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
   #scheduleReconnect(host: HostState): void {
     if (host.closed || this.#disposed || host.reconnectTimer) return;
-    const delay = Math.min(SIGNAL_RECONNECT_MAX_MS, SIGNAL_RECONNECT_MIN_MS * 2 ** host.attempts);
+    const holdMs = host.retryAt - Date.now();
+    const backoff =
+      Math.min(SIGNAL_RECONNECT_MAX_MS, SIGNAL_RECONNECT_MIN_MS * 2 ** host.attempts) * (0.5 + Math.random() / 2);
+    const delay = Math.max(holdMs > 0 ? holdMs + Math.random() * SIGNAL_HOLD_SPREAD_MS : 0, backoff);
     host.attempts += 1;
     host.reconnectTimer = setTimeout(() => {
       host.reconnectTimer = null;
       this.#openSignal(host);
     }, delay);
     host.reconnectTimer.unref?.();
+  }
+
+  #handleSignalTimed(host: HostState, message: SignalServerMessage): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The Signal message did not finish within 30 s.")), SIGNAL_HANDLER_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    return Promise.race([this.#handleSignal(host, message), timeout]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  #failPeer(host: HostState, connection: Connection, message: string): void {
+    this.emit("error", host.peerId, "protocol_error", message, false);
+    this.#closeConnection(host, connection, true);
+  }
+
+  #clearReadyDeadline(host: HostState): void {
+    if (host.readyTimer) clearTimeout(host.readyTimer);
+    host.readyTimer = null;
+  }
+
+  #armReadyDeadline(host: HostState, socket: WebSocket): void {
+    this.#clearReadyDeadline(host);
+    host.readyTimer = setTimeout(() => {
+      host.readyTimer = null;
+      if (host.closed || host.socket !== socket) return;
+      host.socket = null;
+      try {
+        socket.close(1000, "No ready");
+      } catch (error) {
+        if (process.env.DEBUG_SIGNAL) log(`[ready!] ${errorText(error)}`);
+      }
+      this.emit("signalClosed", host.peerId, SIGNAL_NO_READY_CLOSE_CODE, false);
+      this.#scheduleReconnect(host);
+    }, SIGNAL_READY_DEADLINE_MS);
+    host.readyTimer.unref?.();
+  }
+
+  #armTurnRefresh(host: HostState, delay: number): void {
+    if (host.turnRefreshTimer) clearTimeout(host.turnRefreshTimer);
+    host.turnRefreshTimer = setTimeout(() => {
+      host.turnRefreshTimer = null;
+      if (host.closed) return;
+      const socket = host.socket;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
+        return;
+      }
+      this.#sendSignal(host, { type: "turn-refresh", version: SIGNAL_PROTOCOL_VERSION, connectionId: null });
+      this.#armReadyDeadline(host, socket);
+      this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
+    }, delay);
+    host.turnRefreshTimer.unref?.();
+  }
+
+  #clearTurnRefresh(host: HostState): void {
+    if (host.turnRefreshTimer) clearTimeout(host.turnRefreshTimer);
+    host.turnRefreshTimer = null;
   }
 
   #failSignal(host: HostState, code: string, message: string): void {
@@ -406,21 +516,36 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     switch (message.type) {
       case "ready": {
         host.resumeToken = message.resumeToken;
+        host.attempts = 0;
+        this.#clearReadyDeadline(host);
         this.#settleMove(host);
         host.iceServers = message.iceServers ?? [];
         if (message.connectionId === null) {
+          for (const connection of host.connections.values()) {
+            try {
+              if (connection.connection) {
+                connection.connection.setConfiguration(this.#iceConfiguration(host));
+                await this.#flushCandidates(connection);
+              }
+            } catch (error) {
+              if (process.env.DEBUG_SIGNAL) log(`[ready!] ${connection.connectionId} ${errorText(error)}`);
+              this.#failPeer(host, connection, errorText(error));
+            }
+          }
           this.emit("signalReady", host.peerId);
+          this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
           return;
         }
         const connection = host.connections.get(message.connectionId);
         if (connection?.connection) {
-          connection.connection.setConfiguration({ iceServers: this.#iceConfiguration(host) });
+          connection.connection.setConfiguration(this.#iceConfiguration(host));
           await this.#flushCandidates(connection);
         }
         return;
       }
       case "host-waiting": {
         host.resumeToken = message.resumeToken;
+        this.#clearReadyDeadline(host);
         this.emit("hostWaiting", host.peerId, message.capabilities?.includes(SIGNAL_HOME_WATCH_CAPABILITY) === true);
         return;
       }
@@ -446,8 +571,18 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       }
       case "peer-ready": {
         if (message.connectionId === null) return;
+        const bySession = this.#connectionForSession(host, message.sessionId);
+        if (message.resumed && bySession && !bySession.closed) {
+          if (bySession.connectionId !== message.connectionId) {
+            host.connections.delete(bySession.connectionId);
+            bySession.connectionId = message.connectionId;
+            host.connections.set(bySession.connectionId, bySession);
+          }
+          return;
+        }
         const existing = host.connections.get(message.connectionId);
         if (existing) this.#closeConnection(host, existing, true);
+        if (bySession && bySession !== existing) this.#closeConnection(host, bySession, true);
         const connection: Connection = {
           peerId: randomUUID(),
           connectionId: message.connectionId,
@@ -542,7 +677,13 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         };
         if (process.env.DEBUG_SIGNAL) log(`[ice<-] ${target.connectionId} ${message.candidate}`);
         if (!target.connection?.remoteDescription) target.pendingCandidates.push(candidate);
-        else await target.connection.addIceCandidate(candidate);
+        else {
+          try {
+            await target.connection.addIceCandidate(candidate);
+          } catch (error) {
+            if (process.env.DEBUG_SIGNAL) log(`[ice!] ${target.connectionId} ${errorText(error)}`);
+          }
+        }
         return;
       }
       case "ice-restart": {
@@ -556,6 +697,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         return;
       }
       case "error": {
+        if (message.code === "rate_limited") host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
         const terminal = TERMINAL_SIGNAL_CODES.has(message.code);
         this.emit("error", host.peerId, message.code, message.message, terminal);
         if (terminal) this.#settleMove(host, new Error(message.message));
@@ -570,6 +712,14 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
   #connectionFor(host: HostState, connectionId: string | null): Connection | null {
     if (!connectionId) return null;
     return host.connections.get(connectionId) ?? null;
+  }
+
+  #connectionForSession(host: HostState, sessionId: string | null): Connection | null {
+    if (!sessionId) return null;
+    for (const connection of host.connections.values()) {
+      if (connection.sessionId === sessionId) return connection;
+    }
+    return null;
   }
 
   #sendSignal(host: HostState, message: unknown): void {
@@ -594,10 +744,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
   #createConnection(host: HostState, state: Connection): RTCPeerConnection {
     const connection = new RTCPeerConnection(this.#iceConfiguration(host) as never);
-    connection.onicecandidate = (event: {
-      candidate: { candidate?: string; sdpMid?: string | null; sdpMLineIndex?: number | null } | null;
-    }) => {
-      const candidate = event?.candidate;
+    connection.onicecandidate = (event) => {
+      const candidate = event.candidate;
       if (!candidate?.candidate) return;
       if (!state.answerSent) {
         // The peer cannot take a candidate before it applied the answer: Chromium throws
@@ -628,7 +776,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     connection.oniceconnectionstatechange = () => {
       if (process.env.DEBUG_SIGNAL) log(`[ice-state] ${state.connectionId} -> ${connection.iceConnectionState}`);
     };
-    connection.onicecandidateerror = (event: { errorText?: string; url?: string; address?: string; port?: number }) => {
+    connection.onicecandidateerror = (event) => {
       if (process.env.DEBUG_SIGNAL)
         console.log(`[ice-error] ${state.connectionId} ${event.url ?? ""} ${event.address ?? ""}:${event.port ?? ""} ${event.errorText ?? ""}`);
     };
@@ -701,7 +849,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       return;
     }
     channel.binaryType = "arraybuffer";
-    channel.bufferedAmountLowThreshold = 1024 * 1024;
+    channel.bufferedAmountLowThreshold = DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES;
     state.channels.set(kind, channel);
     const decoder = new TeamWebRtcPayloadDecoder();
     state.decoders.set(kind, decoder);
@@ -710,8 +858,9 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       if (state.closed) return;
       if (CHANNEL_KINDS.every((name) => state.channels.get(name)?.readyState === "open")) this.#reportConnected(state);
     };
-    channel.onmessage = (event: { data: string | ArrayBuffer | Uint8Array }) => {
+    channel.onmessage = (event) => {
       if (state.closed || state.channels.get(kind) !== channel) return;
+      if (event.data instanceof Blob) return;
       try {
         const payload = normalizePayload(event.data);
         const data = decoder.push(payload);
@@ -770,7 +919,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     this.#settleMove(host, new Error(reason));
     if (host.reconnectTimer) clearTimeout(host.reconnectTimer);
     host.reconnectTimer = null;
+    this.#clearReadyDeadline(host);
+    this.#clearTurnRefresh(host);
     for (const state of [...host.connections.values()]) this.#closeConnection(host, state, true);
+    this.emit("disconnected", host.peerId);
     const socket = host.socket;
     host.socket = null;
     try {

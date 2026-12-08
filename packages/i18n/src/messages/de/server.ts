@@ -369,6 +369,10 @@ export const messages = {
   "server.settings.experimentalEmail": "E-Mail",
   "server.settings.experimentalEmailDescription":
     "Die E-Mail-Seite allen Mitgliedern zeigen und die Postfächer auf neue Mails prüfen. Beim Ausschalten bleiben die Konten erhalten.",
+  "server.settings.experimentalEmailDefault": "Standardpostfach",
+  "server.settings.experimentalEmailDefaultDescription":
+    "Die E-Mail-Seite öffnet sich mit diesem Postfach. Apps einer früheren Version zeigen nur dieses Postfach.",
+  "server.settings.experimentalMailboxEmpty": "Verbinde zuerst ein Postfach.",
   "server.settings.agentDefaultsTitle": "Standardwerte für Agenten",
   "server.settings.threadsCard": "Threads und Zeitzone",
   "server.settings.creditsCard": "Credits",
@@ -432,6 +436,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "Sydney",
   "server.settings.signalHomePlaceSingapore": "Singapur",
   "server.settings.signalHomePlaceTokyo": "Tokio",
+  "server.settings.signalHomePlaceSaoPaulo": "São Paulo",
   "server.settings.voiceModel.section": "Spracherkennung",
   "server.settings.voiceModel.description":
     "Agenten auf diesem Server verwenden dieses Modell, um den Ton von Videos ohne Untertitel zu transkribieren.",

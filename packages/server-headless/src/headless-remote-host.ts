@@ -47,12 +47,12 @@ export interface HeadlessRemoteHostAccount {
     ownerMembershipId: string;
     devicePublicKey?: string | null;
     automatic?: boolean;
-  }): Effect.Effect<unknown, unknown>;
+  }): Effect.Effect<unknown, { readonly cause: unknown }>;
   issueRemoteHostTicket(
     hostId: string,
     home?: { failedSignalUrl?: string },
-  ): Effect.Effect<{ signalUrl: string; ticket: string }, unknown>;
-  verifyRemoteSessionTicket(ticket: string): Effect.Effect<unknown, unknown>;
+  ): Effect.Effect<{ signalUrl: string; ticket: string }, { readonly cause: unknown }>;
+  verifyRemoteSessionTicket(ticket: string): Effect.Effect<unknown, { readonly cause: unknown }>;
 }
 
 export type HeadlessRemotePhase = "unconfigured" | "signed_out" | "idle" | "connecting" | "online" | "error";
@@ -175,7 +175,7 @@ export class HeadlessRemoteHost {
         devicePublicKey: identity.publicKey,
         automatic: true,
       })
-      .pipe(Effect.mapError(toRemoteWorkflowError)) as never;
+      .pipe(toRemoteWorkflowError);
   }).bind(this);
 
   /**
@@ -206,7 +206,7 @@ export class HeadlessRemoteHost {
       const ticket = await Effect.runPromise(
         this.#options.account
           .issueRemoteHostTicket(identity.serverId, {})
-          .pipe(Effect.mapError(toRemoteWorkflowError)) as never,
+          .pipe(toRemoteWorkflowError),
       );
       this.#set({ signalUrl: ticket.signalUrl, phase: "connecting" });
       await Effect.runPromise(
@@ -232,7 +232,7 @@ export class HeadlessRemoteHost {
     this.#set({ signalReady: false, signalUrl: null, phase: "idle", message: "the remote host stopped" });
   }
 
-  #set(patch: Partial<HeadlessRemoteHostStatus>): void {
+  #set(patch: Partial<HeadlessRemoteStatus>): void {
     Object.assign(this.#status, patch);
   }
 }

@@ -357,6 +357,9 @@ export const messages = {
   "server.settings.experimentalEmail": "郵件",
   "server.settings.experimentalEmailDescription":
     "向所有成員顯示郵件頁面，並檢查電子郵件中的新郵件。關閉後帳戶仍會保留。",
+  "server.settings.experimentalEmailDefault": "預設電子郵件",
+  "server.settings.experimentalEmailDefaultDescription": "郵件頁面開啟時顯示此電子郵件。舊版本的應用只顯示此電子郵件。",
+  "server.settings.experimentalMailboxEmpty": "請先連線電子郵件。",
   "server.settings.agentDefaultsTitle": "助手預設值",
   "server.settings.threadsCard": "討論串與時區",
   "server.settings.creditsCard": "點數",
@@ -417,6 +420,7 @@ export const messages = {
   "server.settings.signalHomePlaceSydney": "悉尼",
   "server.settings.signalHomePlaceSingapore": "新加坡",
   "server.settings.signalHomePlaceTokyo": "東京",
+  "server.settings.signalHomePlaceSaoPaulo": "聖保羅",
   "server.settings.voiceModel.section": "語音識別",
   "server.settings.voiceModel.description": "此伺服器上的助手使用此模型轉寫沒有字幕的影片中的聲音。",
   "server.settings.voiceModel.loadFailed": "無法載入伺服器的語音識別模型。",
