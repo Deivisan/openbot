@@ -148,8 +148,15 @@ const seededDir = join(bootUser, "local-skills", seededId, "1");
 mkdirSync(seededDir, { recursive: true });
 writeFileSync(join(seededDir, "bundle.zip"), skillBundle());
 
+// On the reference phone the opencode binary is OpenCode-Rodin, whose --version
+// output the provider resolver cannot parse; the device ships a shim for exactly
+// that (OPENBOT_OPENCODE_PATH). Use it when present so the probe is deterministic.
+const opencodeShim = "/var/lib/openbot/bin/opencode-rodin";
 const env = {
   ...process.env,
+  ...(process.env.OPENBOT_OPENCODE_PATH || !existsSync(opencodeShim)
+    ? {}
+    : { OPENBOT_OPENCODE_PATH: opencodeShim }),
   OPENBOT_HEADLESS_USER_DATA: bootUser,
   OPENBOT_HEADLESS_CONTROL_DIR: bootControl,
   OPENBOT_HEADLESS_PUBLISH: "0",
