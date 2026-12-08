@@ -102,10 +102,17 @@ import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
 import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 // --- real repository modules (loaded through the electron cache shim) -------------
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
+import { AgentImportService } from "../../../src/main/agent-import-service";
+import { AgentTemplateService } from "../../../src/main/agent-template-service";
 import { DashboardService } from "../../../src/main/dashboard-service";
+import { githubSkillSource } from "../../../src/main/github-skill-source";
+import { HermesImportService } from "../../../src/main/hermes-import-service";
+import { hermesRoot } from "../../../src/main/hermes-import-reader";
 import { LibraryFoldersService } from "../../../src/main/library-folders-service";
+import { LocalSkillLibrary } from "../../../src/main/local-skill-library";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
 import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
+import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
 import { TeamApiServer } from "../../../src/main/team-api-server";
@@ -336,6 +343,89 @@ if (!teamStore.configured) {
   );
 }
 
+// --- skills library, agent templates and imports (issue #18, slice 2) ------------------
+// Native (application-services.ts:3083-3104, :3355-3384): one SkillMarketplaceService
+// over the local library backs the template preview/install and both imports. The
+// headless host has every source that service needs without Electron: the real
+// CentralAuthManager answers requestAuthorized/downloadAuthorized/resolveApiUrl, the
+// local library is a plain directory under userData, GitHub skills go through the
+// global fetch, and the agent roster/runtime refresh come from the real AgentService.
+// Timezone: the native host passes its mutable server-timezone preference; the
+// headless host has no such preference store, so both import services keep their
+// constructor default (the device timezone via Intl) — honest, not invented.
+const skills = new SkillMarketplaceService(
+  centralAuth as never,
+  () => agentService.listAgents(),
+  (agentId) =>
+    agentService
+      .refreshAgentRuntime(agentId)
+      .pipe(Effect.ensuring(Effect.sync(() => agentService.notifySkillsChanged(agentId)))),
+  new LocalSkillLibrary(join(userData, "local-skills"), () => agentService.listAgents()),
+  githubSkillSource((url, init) => fetch(url, init)),
+);
+const importSkillAccess = {
+  library: () => skills.requireLocalLibrary(),
+  installLocal: (input: never) => skills.installLocal(input),
+};
+// Templates (native application-services.ts:3094-3104): auth and catalog are the
+// same manager outside the local-server-child variant, which the headless host is
+// not. preview() reads the workspace lock/folders through listTemplateSkills, so
+// the preview's skillsError is this front's to answer honestly: local skills list
+// from disk, catalog skills need the signed-in account, and either failure lands
+// in skillsError instead of failing the preview.
+const agentTemplates = new AgentTemplateService(
+  centralAuth as never,
+  agentService as never,
+  {
+    listTemplateSkills: (agentId: string) => skills.listTemplateSkills(agentId),
+    installVersion: (input: never) => skills.installVersion(input),
+    library: importSkillAccess.library,
+    installLocal: importSkillAccess.installLocal,
+  },
+  centralAuth as never,
+);
+// Who imported channels belong to (native HostService.channelActor,
+// host-service.ts:2126-2135): the signed-in owner's member id, or the signed-out
+// sentinel "local" (SIGNED_OUT_CHANNEL_MEMBER_ID) when nobody is signed in. The
+// headless host mirrors both branches from its real sources; the native
+// read-adoption side effect (#currentAgentReaderId adoptReads) is omitted —
+// legacy signed-out reads are not migrated here, only new imports are stamped.
+const importChannelActor = (): { id: string; name: string } => {
+  const state = centralAuth.getState();
+  if (state.status !== "signed_in") return { id: "local", name: "You" };
+  const ownerMemberId = teamStore.configured ? teamStore.getOwnerMemberId() : null;
+  return { id: ownerMemberId ?? `local-user:${state.user.id}`, name: state.user.name ?? "You" };
+};
+const agentImport = new AgentImportService(
+  agentService as never,
+  importSkillAccess as never,
+  importChannelActor,
+  undefined,
+  join(userData, "agent-import-uploads"),
+);
+// Hermes import (native application-services.ts:3365-3384): the same agents/skills
+// sources, links under userData, and the profile root resolved from the env/home
+// (hermesRoot() — no Electron involved), so it is wired like the agent import.
+const hermesImport = new HermesImportService(
+  {
+    listAgents: () => agentService.listAgents(),
+    agentLimit: () => agentService.agentLimit(),
+    createAgentProfile: (input: never) => agentService.createAgentProfile(input),
+    updateAgent: (input: never) => agentService.updateAgent(input),
+    deleteAgent: (agentId: string) => agentService.deleteAgent(agentId),
+    createRoutine: (input: never, options: never) => agentService.createRoutine(input, options),
+    listRoutines: (agentId: string) => agentService.listRoutines(agentId),
+    createMemory: (input: never) => agentService.createMemory(input),
+    listMemories: (agentId: string) => agentService.listMemories(agentId),
+    memoryLimit: () => agentService.memoryLimit(),
+    initializeMemorySelection: (agentId: string) => agentService.initializeMemorySelection(agentId),
+    listMcpServers: () => agentService.listMcpServers(),
+    saveMcpServer: (config: never) => agentService.saveMcpServer({ config }),
+  } as never,
+  importSkillAccess as never,
+  join(userData, "openbot-hermes-imports-v1.json"),
+);
+
 // --- team API (real server, loopback; port known after start) --------------------------
 let teamApiPort: number | null = null;
 const teamApi = new TeamApiServer({
@@ -354,6 +444,19 @@ const teamApi = new TeamApiServer({
   sidebarPins: sidebarPins as never,
   libraryFolders: libraryFoldersService as never,
   dashboard: dashboardService as never,
+  // Issue #18 slice 2: agent import (chunked uploads land in
+  // userData/agent-import-uploads) and the Hermes profile import. Templates ride
+  // the admin handle (TeamApiAdmin.agentTemplates): preview/publish/unpublish
+  // activate now; install-from-template stays gated on marketplaceAgents too
+  // (route-agent-install requires both), which is the skills/marketplace front
+  // (#12) — omitted here, honestly not announced until that front lands.
+  agentImport: agentImport as never,
+  hermesImport: {
+    read: () => hermesImport.stage(hermesRoot()),
+    apply: (input: never) => hermesImport.apply(input),
+    discard: (token: string) => hermesImport.discard(token),
+  } as never,
+  admin: { agentTemplates: agentTemplates as never } as never,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
