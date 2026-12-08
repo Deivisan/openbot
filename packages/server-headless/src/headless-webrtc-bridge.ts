@@ -43,7 +43,7 @@ const SIGNAL_RECONNECT_MAX_MS = 30_000;
 const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
 const SIGNAL_RATE_LIMIT_HOLD_MS = 60_000;
 const SIGNAL_HOLD_SPREAD_MS = 5_000;
-const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "permission_denied"]);
+const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "host_busy"]);
 const TERMINAL_CLOSE_CODES = new Set([4000]);
 const DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES = 1024 * 1024;
 const SEND_DRAIN_TIMEOUT_MS = 60_000;
@@ -857,6 +857,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     if (host.reconnectTimer) clearTimeout(host.reconnectTimer);
     host.reconnectTimer = null;
     for (const state of [...host.connections.values()]) this.#closeConnection(host, state, true);
+    this.emit("disconnected", host.peerId);
     const socket = host.socket;
     host.socket = null;
     try {
