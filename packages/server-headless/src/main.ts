@@ -19,7 +19,7 @@
 // Safety: never point this at the real userData while the Electron server runs.
 // Defaults: ~/.config/openbot-headless-test and /run/openbot-headless-test.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir, hostname } from "node:os";
@@ -123,6 +123,8 @@ import { PasswordManagersService } from "../../../src/main/password-managers/pas
 import { managedProtonPassCli } from "../../../src/main/password-managers/proton-pass-cli-installer";
 import { ProtonPassDriver, protonPassRecordSchema } from "../../../src/main/password-managers/proton-pass-driver";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
+import { PushNotificationStore } from "../../../src/main/push-notification-store";
+import { PushNotificationSendFailure, PushNotificationService } from "../../../src/main/push-notifications";
 import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
 import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
 import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
@@ -570,10 +572,51 @@ const hermesImport = new HermesImportService(
   importSkillAccess as never,
   join(userData, "openbot-hermes-imports-v1.json"),
 );
+// --- push notifications (real service; relay transport, no local FCM credentials) ------
+// Native parity (host-service.ts:470-516, application-services.ts:3612,3996): the flat
+// JSON store keeps the phone registrations, and sending goes through the central relay
+// (`centralAuth.sendPushNotification`) — the headless host holds no FCM keys. Live
+// activities, sign-in waits, notification rules/levels, workflow notices and channel
+// routing have no producer here and stay unwired, exactly as the plan scopes them out.
+const pushNotificationStore = new PushNotificationStore(join(userData, "openbot-push-notifications-v1.json"));
+await Effect.runPromise(pushNotificationStore.load()).catch((error) => {
+  console.warn("The push notification registrations did not load. They were left unchanged.", String(error));
+});
+// The service needs the team API for hidden-agent and last-use lookups, and the team API
+// needs the service handle (capability + android-registration route). The closures only
+// run after start, so a lazy reference mirrors the native constructor cycle.
+let teamApi!: TeamApiServer;
+const pushNotifications = new PushNotificationService({
+  agents: agentService as never,
+  store: pushNotificationStore,
+  send: (request) => {
+    const hostId = teamStore.getIdentity()?.serverId;
+    if (!hostId)
+      return Effect.fail(
+        new PushNotificationSendFailure({
+          cause: new Error("The remote host credential is unavailable. Register the host again."),
+        }),
+      );
+    return centralAuth.sendPushNotification(hostId, request).pipe(
+      Effect.mapError(({ cause }) => new PushNotificationSendFailure({ cause })),
+    );
+  },
+  hiddenAgentIds: (protocol, capabilities, memberId) => teamApi.hiddenAgentIds(protocol, capabilities, memberId),
+  memberActive: (memberId) => {
+    const member = teamStore.getMember(memberId);
+    return member !== null && !member.disabled;
+  },
+  lastUseElsewhere: (memberId, sessionId) => teamApi.lastMemberUseElsewhere(memberId, sessionId),
+  atHostComputer: () => false,
+  liveActivityShows: () => false,
+  randomBytes: (size) => new Uint8Array(randomBytes(size)),
+  // Mandatory: without a logger a failed send is silent (push-notifications.ts:623,707).
+  logger: { warn: (...values: unknown[]) => console.warn(...values) },
+});
 
 // --- team API (real server, loopback; port known after start) --------------------------
 let teamApiPort: number | null = null;
-const teamApi = new TeamApiServer({
+teamApi = new TeamApiServer({
   appVersion: "0.1-headless",
   store: teamStore,
   agents: agentService as never,
@@ -610,6 +653,7 @@ const teamApi = new TeamApiServer({
     discard: (token: string) => hermesImport.discard(token),
   } as never,
   admin: { agentTemplates: agentTemplates as never } as never,
+  pushNotifications,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
@@ -622,6 +666,16 @@ const remoteHost = new HeadlessRemoteHost({
   store: teamStore as never,
   account: centralAuth as never,
   localApiPort: () => teamApiPort,
+  // Native parity (host-service.ts:646-662): a lost path marks the phone session away
+  // (held events flush to a push), a reconnected path drops held events, and a closed
+  // session removes its registration.
+  onPathChanged: (sessionId, lost) => {
+    if (lost) pushNotifications.disconnected(sessionId);
+    else pushNotifications.reconnected(sessionId);
+  },
+  onCloseSession: (sessionId) => {
+    pushNotifications.remove(sessionId);
+  },
 });
 
 // --- control socket (real ServerMode) --------------------------------------------------
@@ -698,6 +752,9 @@ teamApiPort = await Effect.runPromise(teamApi.start()).catch((error) => {
   return null;
 });
 if (teamApiPort) console.log(`team api: http://localhost:${teamApiPort}`);
+// Native parity (host-service.ts:611): registrations only register once the service
+// runs, so start it right after the API port exists. Stored registrations reload here.
+pushNotifications.start();
 const accountReady = Effect.runPromise(centralAuth.initialize() as never)
   .then((state) => {
     console.log(`account=${(state as { status: string } | null)?.status ?? "loading"}`);
@@ -831,6 +888,7 @@ async function shutdown(_signal: string): Promise<void> {
   await Effect.runPromise(dashboardRefresher.dispose() as never).catch(() => undefined);
   await Effect.runPromise(storageUsage.dispose() as never).catch(() => undefined);
   (tables as unknown as { dispose(): void }).dispose();
+  await Effect.runPromise(pushNotifications.dispose()).catch(() => undefined);
   await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   await Effect.runPromise(serverMode.close() as never).catch(() => undefined);
   await Effect.runPromise(centralAuth.dispose() as never).catch(() => undefined);
