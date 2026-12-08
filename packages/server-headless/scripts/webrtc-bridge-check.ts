@@ -206,7 +206,8 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
 
 // --- host bridge ---------------------------------------------------------------------
 
-const bridge = new HeadlessTeamWebRtcBridge();
+// Short re-confirm grace so the ghost phase below runs in ms, not the real ~11 min.
+const bridge = new HeadlessTeamWebRtcBridge({ clientReconfirmMs: 600 });
 const hostSignalReady = deferred<void>();
 const hostIncoming = deferred<{ peerId: string; connection: Record<string, unknown> }>();
 const hostData = deferred<{ peerId: string; channel: string; data: string | ArrayBuffer }>();
@@ -429,6 +430,21 @@ await sleep(300);
 if (!disconnectedPeers.includes(secondPeer)) throw new Error("moveSignal kept the peer whose rpc channel never opened");
 if (disconnectedPeers.includes(received.peerId)) throw new Error("moveSignal dropped the healthy peer");
 log(`moveSignal=OK droppedHalfOpen=1 keptHealthy=1`);
+
+// Client re-confirmation: after a Signal reconnect the server re-announces the
+// healthy session as resumed, which confirms it — it must survive past the grace.
+hostHelloMode = "resume";
+closeCurrentHostSocket();
+await sleep(3_500);
+if (disconnectedPeers.includes(received.peerId)) throw new Error("a resumed peer was dropped as unconfirmed");
+log("reconfirm=OK healthy resumed peer survived");
+
+// A peer the server never re-announces is a ghost: once the online grace runs
+// out the bridge drops it instead of leaking the idle peer connection.
+hostHelloMode = "ghost";
+closeCurrentHostSocket();
+await waitForDisconnected(received.peerId, 15_000);
+log("reconfirm=OK ghost peer dropped after the online grace");
 
 const elapsed = Date.now() - startedAt;
 log(`total=${elapsed} ms`);

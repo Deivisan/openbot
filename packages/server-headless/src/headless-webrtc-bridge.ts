@@ -21,6 +21,7 @@ import { EventEmitter } from "node:events";
 import { decodeSignalServerMessage } from "@openbot/contracts/signal-protocol/decode";
 import {
   type IceServer,
+  SIGNAL_CLIENT_RECONNECT_GRACE_MS,
   SIGNAL_HOME_WATCH_CAPABILITY,
   SIGNAL_NO_READY_CLOSE_CODE,
   SIGNAL_PROTOCOL_VERSION,
@@ -41,6 +42,12 @@ const DESKTOP_CHANNEL_LABEL = "openbot.remote-desktop.signal.v1";
 const CHANNEL_KINDS: TeamWebRtcChannel[] = ["rpc", "events", "files", "desktop"];
 /** Fallback frame ceiling when the connection exposes no SCTP message limit. */
 const MAXIMUM_FRAME_BYTES = 64 * 1024;
+/**
+ * How long (in Signal-online time) a peer may go without being re-announced
+ * after a reconnect before the host drops it as a ghost. Mirrors the
+ * renderer's CLIENT_RECONFIRM_MS: the client reconnect grace plus one minute.
+ */
+export const CLIENT_RECONFIRM_MS = SIGNAL_CLIENT_RECONNECT_GRACE_MS + 60_000;
 
 /**
  * The largest frame this peer may send, from the negotiated SCTP limit.
@@ -114,6 +121,10 @@ interface HostState {
   attempts: number;
   retryAt: number;
   signalChain: Promise<void>;
+  /** Sessions still owed a peer-ready after the last hello, with the online ms left. */
+  unconfirmedSessions: Map<string, number>;
+  reconfirmClockStartedAt: number | null;
+  reconfirmTimer: ReturnType<typeof setTimeout> | null;
   /**
    * Set while the gateway moves this host to another Signal home: the close of the old
    * socket must not schedule a reconnect, and the caller waits for the next `ready`.
@@ -151,10 +162,16 @@ function errorText(error: unknown): string {
 
 export class HeadlessTeamWebRtcBridge extends EventEmitter {
   readonly #hosts = new Map<string, HostState>();
+  readonly #clientReconfirmMs: number;
   #disposed = false;
 
-  constructor() {
+  constructor(options: { clientReconfirmMs?: number } = {}) {
     super();
+    const requested = options.clientReconfirmMs;
+    this.#clientReconfirmMs =
+      typeof requested === "number" && Number.isFinite(requested) && requested > 0
+        ? Math.floor(requested)
+        : CLIENT_RECONFIRM_MS;
     // Each connected peer adds "disconnected"/"closed" handlers per connection and
     // removes them on teardown; with more than 10 peers the Node default cap would
     // log a spurious MaxListenersExceededWarning. The listeners are bounded by the
@@ -215,6 +232,9 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       attempts: 0,
       retryAt: 0,
       signalChain: Promise.resolve(),
+      unconfirmedSessions: new Map(),
+      reconfirmClockStartedAt: null,
+      reconfirmTimer: null,
       move: null,
     };
     this.#hosts.set(input.peerId, host);
@@ -411,6 +431,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         goAway: true,
       };
       socket.send(JSON.stringify(hello));
+      this.#markClientsUnconfirmed(host);
       this.#armReadyDeadline(host, socket);
     });
 
@@ -440,6 +461,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       host.socket = null;
       this.#clearReadyDeadline(host);
       this.#clearTurnRefresh(host);
+      this.#pauseClientReconfirm(host);
       if (event.code === 1008 && (refusal === null || refusal === "rate_limited"))
         host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
       const terminal = TERMINAL_CLOSE_CODES.has(event.code);
@@ -535,6 +557,74 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     host.turnRefreshTimer = null;
   }
 
+  // --- client re-confirmation (renderer parity) -------------------------------------
+  //
+  // Every hello marks the live sessions unconfirmed; a peer-ready for the session
+  // confirms it again. The clock only runs while the Signal socket is ready
+  // (online time): it pauses on socket close, so an outage does not burn the
+  // grace. A session still unconfirmed when its online budget runs out is a
+  // ghost (the server no longer knows it, yet its peer connection lingers) and
+  // is dropped. Healthy sessions are confirmed by the resumed peer-ready that
+  // follows every reconnect, so they never expire.
+
+  #markClientsUnconfirmed(host: HostState): void {
+    this.#pauseClientReconfirm(host);
+    for (const connection of host.connections.values()) {
+      if (connection.sessionId && !host.unconfirmedSessions.has(connection.sessionId))
+        host.unconfirmedSessions.set(connection.sessionId, this.#clientReconfirmMs);
+    }
+  }
+
+  #armClientReconfirm(host: HostState): void {
+    host.reconfirmClockStartedAt ??= Date.now();
+    this.#scheduleClientReconfirm(host);
+  }
+
+  #pauseClientReconfirm(host: HostState): void {
+    const startedAt = host.reconfirmClockStartedAt;
+    if (startedAt === null) {
+      this.#scheduleClientReconfirm(host);
+      return;
+    }
+    host.reconfirmClockStartedAt = null;
+    const onlineMs = Date.now() - startedAt;
+    for (const [sessionId, remainingMs] of host.unconfirmedSessions)
+      host.unconfirmedSessions.set(sessionId, Math.max(0, remainingMs - onlineMs));
+    this.#scheduleClientReconfirm(host);
+  }
+
+  #scheduleClientReconfirm(host: HostState): void {
+    if (host.reconfirmTimer) clearTimeout(host.reconfirmTimer);
+    host.reconfirmTimer = null;
+    const startedAt = host.reconfirmClockStartedAt;
+    if (startedAt === null || host.unconfirmedSessions.size === 0) return;
+    const dueAt = startedAt + Math.min(...host.unconfirmedSessions.values());
+    host.reconfirmTimer = setTimeout(() => {
+      host.reconfirmTimer = null;
+      this.#endUnconfirmedSessions(host);
+    }, Math.max(0, dueAt - Date.now()));
+    host.reconfirmTimer.unref?.();
+  }
+
+  #endUnconfirmedSessions(host: HostState): void {
+    const startedAt = host.reconfirmClockStartedAt;
+    if (host.closed || startedAt === null) return;
+    const onlineMs = Date.now() - startedAt;
+    const expired = [...host.unconfirmedSessions]
+      .filter(([, remainingMs]) => remainingMs <= onlineMs)
+      .map(([sessionId]) => sessionId);
+    this.#endSessions(host, expired);
+    this.#scheduleClientReconfirm(host);
+  }
+
+  #endSessions(host: HostState, sessionIds: readonly string[]): void {
+    for (const sessionId of sessionIds) {
+      host.unconfirmedSessions.delete(sessionId);
+      const connection = this.#connectionForSession(host, sessionId);
+      if (connection) this.#closeConnection(host, connection, true);
+    }
+  }
+
   #failSignal(host: HostState, code: string, message: string): void {
     this.emit("error", host.peerId, code, message, false);
     try {
@@ -567,6 +657,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
             }
           }
           this.emit("signalReady", host.peerId);
+          this.#armClientReconfirm(host);
           this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
           return;
         }
@@ -575,6 +666,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           connection.connection.setConfiguration(this.#iceConfiguration(host));
           await this.#flushCandidates(connection);
         }
+        // Any ready on the live socket means the Signal clock is online again.
+        this.#armClientReconfirm(host);
         return;
       }
       case "host-waiting": {
@@ -604,6 +697,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         return;
       }
       case "peer-ready": {
+        // The server re-announcing the session is the re-confirmation, resumed or not.
+        if (message.sessionId) host.unconfirmedSessions.delete(message.sessionId);
         if (message.connectionId === null) return;
         const bySession = this.#connectionForSession(host, message.sessionId);
         if (message.resumed && bySession && !bySession.closed) {
@@ -944,6 +1039,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     }
     state.connection = null;
     host.connections.delete(state.connectionId);
+    if (state.sessionId && host.unconfirmedSessions.delete(state.sessionId)) this.#scheduleClientReconfirm(host);
     if (notify) this.emit("disconnected", state.peerId);
   }
 
@@ -955,6 +1051,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     host.reconnectTimer = null;
     this.#clearReadyDeadline(host);
     this.#clearTurnRefresh(host);
+    if (host.reconfirmTimer) clearTimeout(host.reconfirmTimer);
+    host.reconfirmTimer = null;
+    host.reconfirmClockStartedAt = null;
+    host.unconfirmedSessions.clear();
     for (const state of [...host.connections.values()]) this.#closeConnection(host, state, true);
     this.emit("disconnected", host.peerId);
     const socket = host.socket;
