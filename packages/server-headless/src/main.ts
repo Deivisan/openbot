@@ -88,22 +88,23 @@ if (existsSync(socketPath)) {
 }
 
 import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
+import { defaultVoiceSettings } from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
 import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
 import { AgentStore } from "../../../src/backend/agent-store";
 import { agentLaunchPath } from "../../../src/backend/cli";
-import { DASHBOARD_FILE, DashboardStore } from "../../../src/backend/dashboard-store";
 import { DashboardRefresher, dashboardCommandEnvironment } from "../../../src/backend/dashboard-refresher";
+import { DASHBOARD_FILE, DashboardStore } from "../../../src/backend/dashboard-store";
 import { LIBRARY_FOLDERS_FILE, LibraryFoldersStore } from "../../../src/backend/library-folders-store";
 import { MailboxStore } from "../../../src/backend/mailbox-store";
 import { OpenBotDatabase } from "../../../src/backend/openbot-database";
-import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
-import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 // --- real repository modules (loaded through the electron cache shim) -------------
 import { PASSWORD_MANAGER_BRANDS } from "../../../src/backend/password-vault";
 import { passwordVaultRouter } from "../../../src/backend/password-vault-router";
+import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
+import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
 import { AgentImportService } from "../../../src/main/agent-import-service";
 import { AgentTemplateService } from "../../../src/main/agent-template-service";
@@ -112,8 +113,9 @@ import { BitwardenConnectorService } from "../../../src/main/bitwarden-connector
 import { BitwardenConnectorStore } from "../../../src/main/bitwarden-connector-store";
 import { DashboardService } from "../../../src/main/dashboard-service";
 import { githubSkillSource } from "../../../src/main/github-skill-source";
-import { HermesImportService } from "../../../src/main/hermes-import-service";
 import { hermesRoot } from "../../../src/main/hermes-import-reader";
+import { HermesImportService } from "../../../src/main/hermes-import-service";
+import { HostVoiceModelService } from "../../../src/main/host-voice-model";
 import { LibraryFoldersService } from "../../../src/main/library-folders-service";
 import { LocalSkillLibrary } from "../../../src/main/local-skill-library";
 import { OnePasswordConnectorService } from "../../../src/main/onepassword-connector-service";
@@ -123,21 +125,37 @@ import { PasswordManagersService } from "../../../src/main/password-managers/pas
 import { managedProtonPassCli } from "../../../src/main/password-managers/proton-pass-cli-installer";
 import { ProtonPassDriver, protonPassRecordSchema } from "../../../src/main/password-managers/proton-pass-driver";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
+import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
 import { PushNotificationStore } from "../../../src/main/push-notification-store";
 import { PushNotificationSendFailure, PushNotificationService } from "../../../src/main/push-notifications";
-import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
-import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
-import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
+import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
+import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { AGENT_CERTIFICATES_FILE, agentCertificateEnvironment } from "../../../src/main/system-certificates";
 import { TeamApiServer } from "../../../src/main/team-api-server";
 import { TeamStore } from "../../../src/main/team-store";
 import { VaultService } from "../../../src/main/vault-service";
 import { VaultStore } from "../../../src/main/vault-store";
+import { VoiceApiKeyStore } from "../../../src/main/voice-api-key-store";
+import { openScribeSocket } from "../../../src/main/voice-cloud-stream";
+import {
+  BARK_PLUS_MODEL_DIRECTORY,
+  COHERE_TRANSCRIBE_MODEL_DIRECTORY,
+  PARAKEET_MODEL_DIRECTORY,
+  PARAKEET_ULTRA_MODEL_DIRECTORY,
+  PARAKEET_UNIFIED_MODEL_DIRECTORY,
+  QWEN3_ASR_MODEL_DIRECTORY,
+  SENSE_VOICE_MODEL_DIRECTORY,
+  WHISPER_TURBO_MODEL_DIRECTORY,
+  ZIPFORMER_THAI_MODEL_DIRECTORY,
+} from "../../../src/main/voice-model-service";
+import { VoicePreferenceStore } from "../../../src/main/voice-preference-store";
+import { VoiceTranscriptionService } from "../../../src/main/voice-transcription-service";
 import { HeadlessBrowserHost } from "./headless-browser-host";
 import { spawnAgentDatabaseHostBun } from "./headless-database-host";
 import { HeadlessRemoteHost } from "./headless-remote-host";
+import { spawnVoiceTranscriptionHostBun, voiceTranscriptionForTeamApi } from "./headless-voice-host";
 
 // --- memory: native ServerMemory semantics (server-memory.ts:96-101, :199-204) ------
 let meminfoCache: { at: number; total: number; available: number } | null = null;
@@ -286,6 +304,77 @@ if (credentialLoadError) {
   console.warn("OpenBot could not read the provider key file. It was left unchanged.", String(credentialLoadError));
 }
 
+// --- voice transcription (real service; local child + Groq/ElevenLabs cloud) -----------
+// Issue Server #16, mirroring application-services.ts:4653-4718 with the headless
+// substitutions: userData is ours (no app.getPath), the model directories follow the
+// packaged layout under userData/runtimes, and resourcesRoot (the sherpa-onnx addon
+// tree) resolves from this repository tree via import.meta.dir instead of
+// process.resourcesPath — the addon is not shipped here, so local models honestly
+// report runtime-unavailable until an integrator places it. The preference defaults
+// derive from the process locale the way the native host derives them from
+// app.getLocale() (no Electron). API keys live in the same encrypted stores the
+// native host uses (secretCipher above); provisioning a real Groq/ElevenLabs key is
+// the integrator's step — with none present the cloud models report key-required and
+// the route refuses honestly, never a bare 500. Model downloads use the global fetch
+// in place of Electron's net.fetch. openScribeSocket is the repository's own `ws`
+// opener (voice-cloud-stream.ts, no Electron), so ElevenLabs realtime streaming is a
+// real producer here, not a stub.
+//
+// Deliberately not wired, by evidence: the native modelStatus/streamTranscript
+// forwarders send to renderer windows (renderer-forwarders.ts:669-683) and this host
+// has none — no team-API consumer subscribes to those events (HostVoiceModelService's
+// download listener is internal and works regardless). VoiceSpeechService (TTS) has
+// no team-API consumer either (no speech route/capability exists; the native consumer
+// is desktop IPC), so it is not instantiated; its fork adapter lives in
+// headless-voice-host.ts, proven by voice-check. liveVoice stays omitted: its relay
+// hard-requires the codex provider, which this host runs off. The user-configured
+// voice-server remote dictation (native transcribe wrapper's first branch) is likewise
+// unwired — there is no settings surface here to enable it.
+const voicePreferences = new VoicePreferenceStore(join(userData, "voice-preference.json"), () =>
+  defaultVoiceSettings(process.env.LC_ALL ?? process.env.LANG ?? "en-US"),
+);
+await Effect.runPromise(voicePreferences.load()).catch((error) =>
+  console.warn("The voice preferences did not load; serving the defaults.", String(error)),
+);
+const voiceApiKeys = new VoiceApiKeyStore({
+  path: join(userData, "voice-api-key.json"),
+  cipher: secretCipher,
+});
+await Effect.runPromise(voiceApiKeys.load()).catch((error) =>
+  console.warn("The ElevenLabs voice key did not load; cloud dictation reports no key.", String(error)),
+);
+const groqVoiceKeys = new VoiceApiKeyStore({
+  path: join(userData, "groq-api-key.json"),
+  cipher: secretCipher,
+});
+await Effect.runPromise(groqVoiceKeys.load()).catch((error) =>
+  console.warn("The Groq voice key did not load; cloud dictation reports no key.", String(error)),
+);
+const voiceModelFetch = (input: string | URL | Request, init?: RequestInit) => fetch(input, init);
+const voice = new VoiceTranscriptionService({
+  resourcesRoot: join(import.meta.dir, "..", "..", "..", ".openbot-build", "voice"),
+  modelDirectories: {
+    "parakeet-tdt-0.6b-v3": join(userData, "runtimes", PARAKEET_MODEL_DIRECTORY),
+    "parakeet-unified-en-0.6b": join(userData, "runtimes", PARAKEET_UNIFIED_MODEL_DIRECTORY),
+    "bark-3.0-plus": join(userData, "runtimes", BARK_PLUS_MODEL_DIRECTORY),
+    "whisper-turbo": join(userData, "runtimes", WHISPER_TURBO_MODEL_DIRECTORY),
+    "cohere-transcribe-03-2026": join(userData, "runtimes", COHERE_TRANSCRIBE_MODEL_DIRECTORY),
+    "parakeet-ultra": join(userData, "runtimes", PARAKEET_ULTRA_MODEL_DIRECTORY),
+    "qwen3-asr-0.6b": join(userData, "runtimes", QWEN3_ASR_MODEL_DIRECTORY),
+    "sense-voice-small": join(userData, "runtimes", SENSE_VOICE_MODEL_DIRECTORY),
+    "zipformer-thai": join(userData, "runtimes", ZIPFORMER_THAI_MODEL_DIRECTORY),
+  },
+  preferences: voicePreferences,
+  apiKeys: { elevenlabs: voiceApiKeys, groq: groqVoiceKeys },
+  spawnHost: spawnVoiceTranscriptionHostBun,
+  openStreamSocket: openScribeSocket,
+  modelFetch: voiceModelFetch,
+});
+const hostVoiceModel = new HostVoiceModelService(voice);
+void Effect.runPromise(voice.removeRetiredModelFiles()).catch((error) =>
+  console.warn("Could not remove the old voice model files.", String(error)),
+);
+
 // --- vault + password-manager connectors (real services, encrypted stores) --------------
 // Issue Server #13: mirror of application-services.ts:2086-2155. Stores are the real
 // encrypted record stores over the same secretCipher the provider envelope uses, so the
@@ -352,9 +441,7 @@ const vault = new VaultService({
   store: new VaultStore(join(userData, VAULT_FILE), secretCipher),
   canPersist: secretCipher.canPersist,
 });
-await Effect.runPromise(vault.load() as never).catch((error) =>
-  console.warn("The vault did not load.", String(error)),
-);
+await Effect.runPromise(vault.load() as never).catch((error) => console.warn("The vault did not load.", String(error)));
 
 const onePasswordCliTarget = runtimeTarget(process.platform, process.arch);
 const onePasswordConnector = new OnePasswordConnectorService({
@@ -597,9 +684,9 @@ const pushNotifications = new PushNotificationService({
           cause: new Error("The remote host credential is unavailable. Register the host again."),
         }),
       );
-    return centralAuth.sendPushNotification(hostId, request).pipe(
-      Effect.mapError(({ cause }) => new PushNotificationSendFailure({ cause })),
-    );
+    return centralAuth
+      .sendPushNotification(hostId, request)
+      .pipe(Effect.mapError(({ cause }) => new PushNotificationSendFailure({ cause })));
   },
   hiddenAgentIds: (protocol, capabilities, memberId) => teamApi.hiddenAgentIds(protocol, capabilities, memberId),
   memberActive: (memberId) => {
@@ -652,7 +739,13 @@ teamApi = new TeamApiServer({
     apply: (input: never) => hermesImport.apply(input),
     discard: (token: string) => hermesImport.discard(token),
   } as never,
-  admin: { agentTemplates: agentTemplates as never } as never,
+  // Issue #16: the voice handle announces voice-transcription-v1 and serves
+  // POST /v1/voice/transcribe through the native wrapper (see headless-voice-host.ts).
+  // admin.voiceModel serves the host voice-model routes (snapshot/change); the native
+  // host only exposes them on hosted/server children (application-services.ts:3868),
+  // and a headless host is one by construction.
+  voiceTranscription: voiceTranscriptionForTeamApi(voice),
+  admin: { agentTemplates: agentTemplates as never, voiceModel: hostVoiceModel } as never,
   pushNotifications,
 } as never);
 
@@ -833,9 +926,7 @@ void Effect.runPromise(agentService.initialize() as never)
     );
     dashboardRefresher.start();
     await Effect.runPromise(
-      libraryFolders.reconcileFiles(
-        new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id)),
-      ) as never,
+      libraryFolders.reconcileFiles(new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id))) as never,
     ).catch((error) => console.warn("The library folders did not reconcile their files.", String(error)));
     // Milestone 4: pin the first agent to a chosen model (the free tier by default in
     // the test harness); updateAgent is the same path the desktop picker uses.
@@ -888,6 +979,7 @@ async function shutdown(_signal: string): Promise<void> {
   await Effect.runPromise(dashboardRefresher.dispose() as never).catch(() => undefined);
   await Effect.runPromise(storageUsage.dispose() as never).catch(() => undefined);
   (tables as unknown as { dispose(): void }).dispose();
+  await Effect.runPromise(voice.shutdown()).catch(() => undefined);
   await Effect.runPromise(pushNotifications.dispose()).catch(() => undefined);
   await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   await Effect.runPromise(serverMode.close() as never).catch(() => undefined);
