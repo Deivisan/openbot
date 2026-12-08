@@ -312,6 +312,11 @@ const teamApi = new TeamApiServer({
   // The routine-check-scripts routes only need list/get (routine-check-scripts-v1);
   // AgentService already owns the store, so the headless host gets the capability free.
   routineRunPlaces: agentService.routineRecords as never,
+  // Same instance top-level and under admin (native host-service passes both): the
+  // top-level slot feeds installed skills into chat tags; admin.skills unlocks the
+  // skills-admin / skill-library / github-skills routes.
+  skills: skills as never,
+  admin: { skills: skills as never },
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
