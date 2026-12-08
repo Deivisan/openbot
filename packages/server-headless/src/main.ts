@@ -88,22 +88,38 @@ if (existsSync(socketPath)) {
 }
 
 import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
+import { decodeRecord, requiredString } from "@openbot/contracts/ipc-decoding";
 import { sourceText } from "@openbot/i18n/source";
+import { makeWASocket } from "@openbot/whatsapp/baileys";
+import { makeOpenBotSignalRepository } from "@openbot/whatsapp/signal-repository";
+import { toMcpGatewayFailed } from "../../../src/backend/agent/mcp-gateway";
 import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
 import { AgentStore } from "../../../src/backend/agent-store";
 import { agentLaunchPath } from "../../../src/backend/cli";
-import { DASHBOARD_FILE, DashboardStore } from "../../../src/backend/dashboard-store";
 import { DashboardRefresher, dashboardCommandEnvironment } from "../../../src/backend/dashboard-refresher";
+import { DASHBOARD_FILE, DashboardStore } from "../../../src/backend/dashboard-store";
 import { LIBRARY_FOLDERS_FILE, LibraryFoldersStore } from "../../../src/backend/library-folders-store";
 import { MailboxStore } from "../../../src/backend/mailbox-store";
+import { DiscordConnectFailed, toDiscordConnectFailed } from "../../../src/backend/messaging/discord/discord-connect";
+import { discordDriver } from "../../../src/backend/messaging/discord/discord-driver";
+import { MessagingOperationFailed, MessagingService } from "../../../src/backend/messaging/messaging-service";
+import { SlackConnectFailed, toSlackConnectFailed } from "../../../src/backend/messaging/slack/slack-connect";
+import { slackDriver } from "../../../src/backend/messaging/slack/slack-driver";
+import { telegramDriver } from "../../../src/backend/messaging/telegram/telegram-driver";
+import { whatsAppDriver } from "../../../src/backend/messaging/whatsapp/whatsapp-driver";
+import { WhatsAppRuntime } from "../../../src/backend/messaging/whatsapp/whatsapp-runtime";
+import {
+  WhatsAppAgentRuntime,
+  whatsAppAgentDriver,
+} from "../../../src/backend/messaging/whatsapp-agent/whatsapp-agent-driver";
 import { OpenBotDatabase } from "../../../src/backend/openbot-database";
-import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
-import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 // --- real repository modules (loaded through the electron cache shim) -------------
 import { PASSWORD_MANAGER_BRANDS } from "../../../src/backend/password-vault";
 import { passwordVaultRouter } from "../../../src/backend/password-vault-router";
+import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
+import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
 import { AgentImportService } from "../../../src/main/agent-import-service";
 import { AgentTemplateService } from "../../../src/main/agent-template-service";
@@ -111,11 +127,17 @@ import { managedBitwardenCli } from "../../../src/main/bitwarden-cli-installer";
 import { BitwardenConnectorService } from "../../../src/main/bitwarden-connector-service";
 import { BitwardenConnectorStore } from "../../../src/main/bitwarden-connector-store";
 import { DashboardService } from "../../../src/main/dashboard-service";
+import { githubAppConfig } from "../../../src/main/github-connector-config";
+import { GitHubConnectorService } from "../../../src/main/github-connector-service";
+import { GitHubConnectorStore } from "../../../src/main/github-connector-store";
+import { GitHubRelay } from "../../../src/main/github-relay";
 import { githubSkillSource } from "../../../src/main/github-skill-source";
-import { HermesImportService } from "../../../src/main/hermes-import-service";
 import { hermesRoot } from "../../../src/main/hermes-import-reader";
+import { HermesImportService } from "../../../src/main/hermes-import-service";
+import { loadIngressQueueKey } from "../../../src/main/ingress-queue-key";
 import { LibraryFoldersService } from "../../../src/main/library-folders-service";
 import { LocalSkillLibrary } from "../../../src/main/local-skill-library";
+import { MessagingCredentialStore } from "../../../src/main/messaging-credential-store";
 import { OnePasswordConnectorService } from "../../../src/main/onepassword-connector-service";
 import { OnePasswordConnectorStore } from "../../../src/main/onepassword-connector-store";
 import { EncryptedRecordStore } from "../../../src/main/password-managers/encrypted-record-store";
@@ -123,13 +145,15 @@ import { PasswordManagersService } from "../../../src/main/password-managers/pas
 import { managedProtonPassCli } from "../../../src/main/password-managers/proton-pass-cli-installer";
 import { ProtonPassDriver, protonPassRecordSchema } from "../../../src/main/password-managers/proton-pass-driver";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
+import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
 import { PushNotificationStore } from "../../../src/main/push-notification-store";
 import { PushNotificationSendFailure, PushNotificationService } from "../../../src/main/push-notifications";
-import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
-import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
-import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
+import { toRemoteWorkflowError } from "../../../src/main/remote-service-effects";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
+import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
+import { SignalIngress } from "../../../src/main/signal-ingress";
+import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { AGENT_CERTIFICATES_FILE, agentCertificateEnvironment } from "../../../src/main/system-certificates";
 import { TeamApiServer } from "../../../src/main/team-api-server";
 import { TeamStore } from "../../../src/main/team-store";
@@ -352,9 +376,7 @@ const vault = new VaultService({
   store: new VaultStore(join(userData, VAULT_FILE), secretCipher),
   canPersist: secretCipher.canPersist,
 });
-await Effect.runPromise(vault.load() as never).catch((error) =>
-  console.warn("The vault did not load.", String(error)),
-);
+await Effect.runPromise(vault.load() as never).catch((error) => console.warn("The vault did not load.", String(error)));
 
 const onePasswordCliTarget = runtimeTarget(process.platform, process.arch);
 const onePasswordConnector = new OnePasswordConnectorService({
@@ -393,6 +415,29 @@ const passwordManagers = new PasswordManagersService([
 ]);
 await Effect.runPromise(passwordManagers.load() as never).catch((error) =>
   console.warn("The password managers did not load.", String(error)),
+);
+
+// --- GitHub connector (real service, encrypted store) -----------------------------------
+// Issue Server #14, slice 1: mirror of application-services.ts:2046-2056, over the same
+// secretCipher the provider envelope and the vault use. githubAppConfig() is
+// Electron-free (env override over the pinned public OAuth app constants), so the
+// connector is available whenever the config validates; with no stored record it
+// honestly reports disconnected/available over the team API and never touches the
+// network at boot (load only refreshes an expired stored token, when one exists).
+// openExternal reuses the #13 headlessOpenExternal adapter: the device-flow
+// verification URL is logged for the operator, never opened — there is no browser or
+// shell on this host. The load failure is non-fatal (catch -> warn), like every other
+// connector store above: a broken GitHub file must not take the host down.
+const GITHUB_CONNECTOR_FILE = "openbot-github-connector-v1.json";
+const githubConnector = new GitHubConnectorService({
+  app: githubAppConfig(),
+  store: new GitHubConnectorStore(join(userData, GITHUB_CONNECTOR_FILE), secretCipher),
+  toolDirectory: join(userData, "provider-state", "github"),
+  apiUrl: centralAuthApiUrl(),
+  openExternal: headlessOpenExternal,
+});
+await Effect.runPromise(githubConnector.load() as never).catch((error) =>
+  console.warn("The GitHub connector did not load.", String(error)),
 );
 
 // --- shared tables (real supervisor + REAL host child, spawned under Bun) --------------
@@ -440,6 +485,13 @@ const agentService = new AgentService({
   tables: tables as never,
   hostMemory,
   hostTurnLimits: { turnLimit: () => turnLimit(), agentTaskLimit: () => 16 },
+  // Issue #14, slice 1 (native application-services.ts:2566-2569): when GitHub is
+  // connected, agent turns get the GitHub MCP server and its authorization header from
+  // the same connector instance the team API serves.
+  githubConnector: {
+    mcpServer: () => githubConnector.mcpServer(),
+    mcpAuthorization: () => githubConnector.mcpAuthorization().pipe(toMcpGatewayFailed),
+  },
   // Native (application-services.ts:2469-2473, :2570-2576): the agent tool router asks
   // which password managers are connected, fills logins through the routed vaults and
   // exposes the local vault's cards/contacts presence per agent.
@@ -467,6 +519,13 @@ extrasAgentSource = agentService as never;
 // no change between boot and initialize() is lost.
 libraryFolders.onChanged(() => agentService.notifyLibraryFoldersChanged());
 dashboard.onChanged(() => agentService.notifyDashboardChanged(dashboard.cardCount()));
+// Native (application-services.ts:2990-2994): a GitHub connect/disconnect refreshes the
+// provider tools so running agents pick the MCP server up without a restart.
+githubConnector.onAgentAccessChanged(() => {
+  void Effect.runPromise(agentService.notifyGitHubConnectorChanged() as never).catch((error) =>
+    console.warn("Provider tools did not refresh.", String(error)),
+  );
+});
 
 // --- team identity (real store) --------------------------------------------------------
 const teamStore = new TeamStore(join(userData, "openbot-team-server-v2.json"), null);
@@ -489,6 +548,189 @@ if (!teamStore.configured) {
     },
   );
 }
+
+// --- messaging + Signal ingress (issue #14, slice 2) ------------------------------------
+// Mirror of createMessagingServices (application-services.ts:945-1135) over the headless
+// host's real sources: the host id is the TeamStore identity, the account calls ride the
+// real CentralAuthManager (route tickets and the Slack/Discord/Telegram relay ports,
+// errors mapped with toRemoteWorkflowError exactly like native), and the GitHub route is
+// issued through the real GitHubRelay over the connector above (native :2970-2989) — the
+// relay holds the repo list the workflows front will set; with no workflows wired here
+// it stays dormant and issueRoute fails honestly while GitHub is disconnected.
+// Deliberate headless adaptations, each honest about what is missing:
+//   - resolveProxy is always DIRECT: there is no Electron session to ask (the stub's
+//     defaultSession has no resolveProxy), matching the native resolveSessionProxy (:936)
+//     failure fallback.
+//   - the Slack development callback server (:1126-1133) is omitted: it is dev-only and
+//     calls app.focus; production Slack sign-in rides the relay authorize URL, and the
+//     returned page nonce completes from the app instead.
+//   - openExternal is the #13 headlessOpenExternal logger (authorize URLs are logged for
+//     the operator, never opened).
+// WhatsApp (Baileys runtime + agent driver) is wired like native: both module graphs
+// import cleanly under Bun (proven by scripts/connectors-check.ts booting this host);
+// without a linked number every WhatsApp route answers its honest unsupported/empty
+// shape from MessagingService itself. messaging.start() is deferred until
+// agentService.initialize() resolves below — the native host starts messaging only after
+// its roster gate, and the headless threads store is fully ready at that same point.
+const MESSAGING_CREDENTIAL_FILE = "openbot-messaging-credentials-v1.json";
+const INGRESS_QUEUE_KEY_FILE = "openbot-ingress-queue-key-v1.json";
+const readHostId = (): string | null => teamStore.getIdentity()?.serverId ?? null;
+const messagingCredentials = new MessagingCredentialStore(join(userData, MESSAGING_CREDENTIAL_FILE), secretCipher);
+const messagingCredentialLoadError = await Effect.runPromise(messagingCredentials.load());
+if (messagingCredentialLoadError)
+  console.warn(`OpenBot could not read all of the messaging token file (${messagingCredentialLoadError.name}).`);
+// Late-bound ingress for the relay, exactly like native: the relay is built before the
+// ingress exists and only dereferences it when a route is issued or repositories change.
+let signalIngress!: SignalIngress;
+const githubRelay = new GitHubRelay({
+  account: centralAuth as never,
+  githubToken: () => githubConnector.accessToken(),
+  ingress: () => signalIngress,
+});
+signalIngress = new SignalIngress({
+  hostId: readHostId,
+  signedIn: () => {
+    const hostId = readHostId();
+    if (hostId && centralAuth.hostSiteCredential(hostId)) return true;
+    try {
+      centralAuth.getSignedInUser();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  issueTicket: (hostId) => centralAuth.issueRemoteHostTicket(hostId).pipe(toRemoteWorkflowError),
+  issueSlackRoute: (hostId) => centralAuth.issueSlackRoute(hostId).pipe(toRemoteWorkflowError),
+  issueDiscordRoute: (hostId) => centralAuth.issueDiscordRoute(hostId).pipe(toRemoteWorkflowError),
+  issueWebhookRoute: (hostId) => centralAuth.issueWebhookRoute(hostId).pipe(toRemoteWorkflowError),
+  issueTelegramRoute: (hostId) => centralAuth.issueTelegramRoute(hostId).pipe(toRemoteWorkflowError),
+  issueIngressTickets: (hostId, routes, ingressHome) =>
+    centralAuth.issueIngressTickets(hostId, routes, ingressHome).pipe(toRemoteWorkflowError),
+  issueGitHubRoute: (hostId) => githubRelay.issueRoute(hostId),
+  queueKey: () => loadIngressQueueKey(join(userData, INGRESS_QUEUE_KEY_FILE), secretCipher),
+  resolveProxy: () => Effect.succeed("DIRECT"),
+});
+const whatsapp = new WhatsAppRuntime({
+  root: join(userData, "whatsapp"),
+  createSocket: (config) => makeWASocket(config),
+  makeSignalRepository: makeOpenBotSignalRepository,
+});
+const whatsappAgent = new WhatsAppAgentRuntime({});
+const messaging = new MessagingService({
+  threads: agentService.messaging,
+  agents: {
+    listAgents: () => agentService.listAgents(),
+    respondToApproval: (input) => agentService.respondToApproval(input, { owner: false }),
+    approvalExecutionThreadId: (requestId) => agentService.approvalExecutionThreadId(requestId),
+    onEvent: (listener) => {
+      agentService.on("event", listener);
+      return () => agentService.off("event", listener);
+    },
+    createAgentProfile: (input) => agentService.createAgentProfile(input),
+    createMemory: (input) => agentService.createMemory(input),
+    ensureDeletable: (agentId) => agentService.ensureAgentDeletable(agentId),
+    deleteAgent: (agentId) => agentService.deleteAgent(agentId),
+    sidebarChatIds: () => agentService.sidebarChatIds(),
+  },
+  credentials: messagingCredentials,
+  drivers: [
+    slackDriver({ ingress: signalIngress }),
+    discordDriver({ ingress: signalIngress }),
+    telegramDriver({ ingress: signalIngress, history: agentService.messaging.history }),
+    whatsAppDriver({ runtime: whatsapp }),
+    whatsAppAgentDriver({ runtime: whatsappAgent }),
+  ],
+  downloadsRoot: join(userData, "messaging-downloads"),
+  statusPath: join(userData, "openbot-messaging-status-v1.json"),
+  ingress: signalIngress,
+  whatsapp,
+  whatsappAgent,
+  sidebar: sidebarLayout,
+  slackApp: {
+    authorize: (input) =>
+      Effect.suspend(() => {
+        const hostId = readHostId();
+        if (!hostId)
+          return Effect.fail(
+            new SlackConnectFailed({ cause: new Error(sourceText("error.messaging.relayUnavailable")) }),
+          );
+        return centralAuth
+          .requestAuthorized(
+            "/v2/slack/authorize",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ hostId, ...input }),
+            },
+            (value) => requiredString(decodeRecord(value, "Slack sign-in"), "authorizeUrl"),
+          )
+          .pipe(toSlackConnectFailed);
+      }),
+    unlink: (workspaceId) =>
+      Effect.suspend(() => {
+        const hostId = readHostId();
+        return hostId ? centralAuth.unlinkSlackWorkspace(hostId, workspaceId).pipe(toSlackConnectFailed) : Effect.void;
+      }),
+    openExternal: headlessOpenExternal,
+  },
+  discordApp: {
+    authorize: (input) =>
+      Effect.suspend(() => {
+        const hostId = readHostId();
+        if (!hostId)
+          return Effect.fail(
+            new DiscordConnectFailed({ cause: new Error(sourceText("error.messaging.discordRelayUnavailable")) }),
+          );
+        return centralAuth
+          .requestAuthorized(
+            "/v2/discord/authorize",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ hostId, ...input }),
+            },
+            (value) => requiredString(decodeRecord(value, "Discord sign-in"), "authorizeUrl"),
+          )
+          .pipe(toDiscordConnectFailed);
+      }),
+    unlink: (guildId) =>
+      Effect.suspend(() => {
+        const hostId = readHostId();
+        return hostId ? centralAuth.unlinkDiscordGuild(hostId, guildId).pipe(toDiscordConnectFailed) : Effect.void;
+      }),
+    openExternal: headlessOpenExternal,
+  },
+  telegramApp: {
+    createLink: () =>
+      Effect.suspend(() => {
+        const hostId = readHostId();
+        if (!hostId)
+          return Effect.fail(
+            new MessagingOperationFailed({
+              cause: new Error(sourceText("error.messaging.telegramRelayUnavailable")),
+            }),
+          );
+        return centralAuth.createTelegramLink(hostId).pipe(
+          Effect.mapError(({ cause }) => {
+            const notConfigured = cause instanceof Error && "code" in cause && cause.code === "telegram_not_configured";
+            return new MessagingOperationFailed({
+              cause: notConfigured ? new Error(sourceText("error.messaging.telegramServiceUnavailable")) : cause,
+            });
+          }),
+        );
+      }),
+    unlink: (chatId) =>
+      Effect.suspend(() => {
+        const hostId = readHostId();
+        return hostId
+          ? centralAuth
+              .unlinkTelegramChat(hostId, chatId)
+              .pipe(Effect.mapError((error) => new MessagingOperationFailed({ cause: error.cause })))
+          : Effect.void;
+      }),
+    openExternal: headlessOpenExternal,
+  },
+});
 
 // --- skills library, agent templates and imports (issue #18, slice 2) ------------------
 // Native (application-services.ts:3083-3104, :3355-3384): one SkillMarketplaceService
@@ -597,9 +839,9 @@ const pushNotifications = new PushNotificationService({
           cause: new Error("The remote host credential is unavailable. Register the host again."),
         }),
       );
-    return centralAuth.sendPushNotification(hostId, request).pipe(
-      Effect.mapError(({ cause }) => new PushNotificationSendFailure({ cause })),
-    );
+    return centralAuth
+      .sendPushNotification(hostId, request)
+      .pipe(Effect.mapError(({ cause }) => new PushNotificationSendFailure({ cause })));
   },
   hiddenAgentIds: (protocol, capabilities, memberId) => teamApi.hiddenAgentIds(protocol, capabilities, memberId),
   memberActive: (memberId) => {
@@ -633,6 +875,12 @@ teamApi = new TeamApiServer({
   passwordManagers,
   onePasswordConnector,
   bitwardenConnector,
+  // Issue #14: the GitHub + messaging connectors (TeamApiConnectors) and the channels
+  // pass-through (AgentService.channels is already the real ChannelService the agent
+  // service runs on). Present, the routes announce connectors-v1 / channel-chats-v1
+  // instead of answering connectorsUnsupported / channelsUnsupported.
+  connectors: { github: githubConnector, messaging },
+  channels: agentService.channels as never,
   // Issue #18 slice 1: sidebar layout/pins, library folders and dashboard reach
   // the app through these options (TeamApiOptions in team-api/dependencies.ts);
   // without them the routes answer the honest unavailable/404 shapes.
@@ -809,6 +1057,12 @@ void Effect.runPromise(tables.prewarm() as never).catch(() => undefined);
 void Effect.runPromise(agentService.initialize() as never)
   .then(async () => {
     console.log("agents=ready");
+    // Issue #14: messaging starts now that the threads store behind it is ready (native
+    // application-services.ts:1122-1124 starts it inside createMessagingServices, after
+    // the roster gate; a failure warns and the overviews keep answering honestly).
+    void Effect.runPromise(messaging.start() as never).catch((error) =>
+      console.warn("Messaging connections did not start.", String(error)),
+    );
     // Issue #18 slice 1 — reconcile (native application-services.ts:3032-3045):
     // the layout drops seats of agents/chats that no longer exist, the folders
     // and the dashboard drop cards/files of removed agents, and the refresher
@@ -833,9 +1087,7 @@ void Effect.runPromise(agentService.initialize() as never)
     );
     dashboardRefresher.start();
     await Effect.runPromise(
-      libraryFolders.reconcileFiles(
-        new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id)),
-      ) as never,
+      libraryFolders.reconcileFiles(new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id))) as never,
     ).catch((error) => console.warn("The library folders did not reconcile their files.", String(error)));
     // Milestone 4: pin the first agent to a chosen model (the free tier by default in
     // the test harness); updateAgent is the same path the desktop picker uses.
@@ -885,6 +1137,17 @@ async function shutdown(_signal: string): Promise<void> {
   await Effect.runPromise(passwordManagers.dispose() as never).catch(() => undefined);
   await Effect.runPromise(onePasswordConnector.dispose() as never).catch(() => undefined);
   await Effect.runPromise(bitwardenConnector.dispose() as never).catch(() => undefined);
+  // Issue #14: messaging stops first (it owns the live legs, WhatsApp included), then
+  // the GitHub relay releases its route before the ingress socket drops, then the
+  // connector aborts in-flight device-flow/refresh work.
+  await Effect.runPromise(messaging.stop() as never).catch(() => undefined);
+  try {
+    githubRelay.stop();
+  } catch {
+    // The relay only dereferences the ingress; a failure here must not block shutdown.
+  }
+  await Effect.runPromise(signalIngress.dispose() as never).catch(() => undefined);
+  await Effect.runPromise(githubConnector.dispose() as never).catch(() => undefined);
   await Effect.runPromise(dashboardRefresher.dispose() as never).catch(() => undefined);
   await Effect.runPromise(storageUsage.dispose() as never).catch(() => undefined);
   (tables as unknown as { dispose(): void }).dispose();
