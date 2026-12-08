@@ -250,7 +250,7 @@ await Effect.runPromise(sidebarPins.load() as never).catch((error) =>
 // from the roster store, which the headless host owns outright.
 const dashboardRefresher = new DashboardRefresher({
   store: dashboard,
-  context: (agentId) =>
+  context: (agentId: string) =>
     agentLaunchPath().pipe(
       Effect.orElseSucceed(() => null),
       Effect.map((path) => ({ cwd: store.get(agentId)?.workspacePath, env: dashboardCommandEnvironment(path) })),

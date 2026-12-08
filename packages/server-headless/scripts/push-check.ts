@@ -104,6 +104,9 @@ await Effect.runPromise(teamStore.initialize() as never);
 await Effect.runPromise(teamStore.configure("Push Check Host", "owner", "password-1234") as never);
 const identity = teamStore.getIdentity();
 if (!identity) throw new Error("the scratch team store has no identity");
+// Narrowed once here: inside async main() the null check above no longer
+// narrows the captured binding (TS18047 at the registration body).
+const serverId: string = identity.serverId;
 
 const pushStorePath = join(userData, "openbot-push-notifications-v1.json");
 const pushStore = new PushNotificationStore(pushStorePath);
@@ -187,7 +190,7 @@ async function main(): Promise<void> {
     method: "POST",
     headers: { ...HEADERS, Authorization: `Bearer ${session.sessionToken}` },
     body: JSON.stringify({
-      serverId: identity.serverId,
+      serverId,
       token: androidToken,
       secret: androidSecret,
       locale: "en",
