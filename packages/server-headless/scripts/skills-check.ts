@@ -256,6 +256,16 @@ try {
   }
   report("boot has an agent", Boolean(agentId), agentId ?? "none");
   if (!agentId) throw new Error(`no agent appeared after boot (server output tail: ${output.slice(-3000)})`);
+  // Creating an agent replaces its roster entry/workspace while the profile finishes,
+  // so always re-read the current entry instead of trusting the first id seen.
+  const refreshAgent = async (): Promise<void> => {
+    const agents = await listAgents();
+    if (agents[0]) {
+      agentId = agents[0].id;
+      workspacePath = agents[0].workspacePath ?? workspacePath;
+    }
+  };
+  await refreshAgent();
 
   const list = await call(port, "/v1/admin/skills/list", token, { agentId });
   report(
@@ -269,8 +279,9 @@ try {
   // and retry the install like a client that only just saw the agent appear.
   await new Promise((resolve) => setTimeout(resolve, 1_500));
   let install = await call(port, "/v1/admin/skills/install", token, { agentId, skillId: seededId });
-  for (let attempt = 0; install.status !== 200 && attempt < 2; attempt += 1) {
+  for (let attempt = 0; install.status !== 200 && attempt < 4; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 700));
+    await refreshAgent();
     install = await call(port, "/v1/admin/skills/install", token, { agentId, skillId: seededId });
   }
   report(
