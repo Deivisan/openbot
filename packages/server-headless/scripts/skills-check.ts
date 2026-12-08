@@ -234,7 +234,11 @@ try {
     const createdAgent = created.json as { id?: string; workspacePath?: string } | null;
     agentId = createdAgent?.id ?? null;
     workspacePath = createdAgent?.workspacePath ?? null;
-    report("agent created over HTTP (model pin had not run)", created.status >= 200 && created.status < 300 && Boolean(agentId), `status=${created.status}`);
+    report(
+      "agent created over HTTP (model pin had not run)",
+      created.status >= 200 && created.status < 300 && Boolean(agentId),
+      `status=${created.status} body=${JSON.stringify(created.json).slice(0, 300)}`,
+    );
   }
   if (!agentId) {
     const agents = await listAgents();
@@ -242,7 +246,7 @@ try {
     workspacePath = agents[0]?.workspacePath ?? null;
   }
   report("boot has an agent", Boolean(agentId), agentId ?? "none");
-  if (!agentId) throw new Error(`no agent appeared after boot (server output tail: ${output.slice(-500)})`);
+  if (!agentId) throw new Error(`no agent appeared after boot (server output tail: ${output.slice(-3000)})`);
 
   const list = await call(port, "/v1/admin/skills/list", token, { agentId });
   report(
