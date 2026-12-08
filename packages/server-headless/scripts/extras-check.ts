@@ -58,9 +58,18 @@ function check(name: string, condition: boolean, detail = ""): void {
   if (!condition) failures.push(name);
 }
 
+// On the reference phone the opencode binary is OpenCode-Rodin, whose --version
+// output the provider resolver cannot parse; the device ships a shim for exactly
+// that (OPENBOT_OPENCODE_PATH). Use it when present so the probe is deterministic
+// (same pattern as skills-check.ts — without it the model pin never lands and
+// this check times out waiting for initialize()).
+const opencodeShim = "/var/lib/openbot/bin/opencode-rodin";
 const child = spawn(BUN, [join(SRC, "main.ts")], {
   env: {
     ...process.env,
+    ...(process.env.OPENBOT_OPENCODE_PATH || !existsSync(opencodeShim)
+      ? {}
+      : { OPENBOT_OPENCODE_PATH: opencodeShim }),
     OPENBOT_HEADLESS_USER_DATA: USER_DATA,
     OPENBOT_HEADLESS_CONTROL_DIR: WORK,
     OPENBOT_HEADLESS_PUBLISH: "0",
@@ -323,7 +332,9 @@ try {
       base,
       "POST",
       "/v1/agent-import/apply",
-      { token: stageToken, keys: ["imported-one"], channelKeys: [] },
+      // timezone is a required codec field for apply (agent-import-v1);
+      // without it decodeRequest answers the generic 400.
+      { token: stageToken, keys: ["imported-one"], channelKeys: [], timezone: "UTC" },
       token,
     );
     check(
