@@ -88,6 +88,7 @@ if (existsSync(socketPath)) {
 }
 
 import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
+import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
@@ -98,6 +99,7 @@ import { OpenBotDatabase } from "../../../src/backend/openbot-database";
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
 import { githubSkillSource } from "../../../src/main/github-skill-source";
 import { LocalSkillLibrary } from "../../../src/main/local-skill-library";
+import { localSkillLearner } from "../../../src/main/local-skill-learner";
 import { localSkillTools } from "../../../src/main/local-skill-tools";
 import {
   DATA_SKILL_SLUG,
@@ -107,6 +109,7 @@ import {
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
+import { SkillLearningPreferenceStore } from "../../../src/main/skill-learning-preference-store";
 import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { TeamApiServer } from "../../../src/main/team-api-server";
 import { TeamStore } from "../../../src/main/team-store";
@@ -235,6 +238,12 @@ function requireSkills(): SkillMarketplaceService {
   if (!skills) throw new Error("Skills are still starting.");
   return skills;
 }
+// Native (application-services.ts): the preference loads before the agent service so
+// the first turn already sees the saved mode (default: automatic).
+const skillLearning = new SkillLearningPreferenceStore(join(userData, "openbot-skill-learning-v1.json"));
+await Effect.runPromise(skillLearning.load() as never).catch((error) =>
+  console.warn("The skill-learning preference did not load.", String(error)),
+);
 const browser = new HeadlessBrowserHost();
 const agentService = new AgentService({
   store,
@@ -263,6 +272,11 @@ const agentService = new AgentService({
       for (const skill of managedSkills) yield* skill.syncAgent(agent);
     }),
   localSkillTools: () => localSkillTools(requireSkills()),
+  reviewSkills: (agentId: string) => requireSkills().listInstalledForChatTags(agentId),
+  reviewSkillsFull: (agentId: string) =>
+    requireSkills().lockedSkillIds(agentId).pipe(Effect.map((ids) => ids.length >= INPUT_LIMITS.agentSkills)),
+  skillLearning: () => skillLearning.get().mode,
+  skillLearner: () => localSkillLearner(requireSkills()),
 } as never);
 
 // Native (application-services.ts SkillMarketplaceService): central auth, the agent
@@ -278,6 +292,15 @@ skills = new SkillMarketplaceService(
   new LocalSkillLibrary(join(userData, "local-skills"), () => agentService.listAgents()),
   githubSkillSource((url, init) => fetch(url, init)),
 );
+
+// Native (application-services.ts): crossing the automatic boundary invalidates the
+// skill revision every agent cached; same-side changes are free.
+let skillRevision = skillLearning.get().mode === "automatic";
+skillLearning.onChange(({ mode }) => {
+  if ((mode === "automatic") === skillRevision) return;
+  skillRevision = mode === "automatic";
+  agentService.skillRevisionChanged();
+});
 
 // --- team identity (real store) --------------------------------------------------------
 const teamStore = new TeamStore(join(userData, "openbot-team-server-v2.json"), null);
@@ -316,7 +339,7 @@ const teamApi = new TeamApiServer({
   // top-level slot feeds installed skills into chat tags; admin.skills unlocks the
   // skills-admin / skill-library / github-skills routes.
   skills: skills as never,
-  admin: { skills: skills as never },
+  admin: { skills: skills as never, skillLearning: skillLearning as never },
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
