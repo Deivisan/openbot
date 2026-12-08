@@ -15,6 +15,14 @@
 //
 // The signal handshake, channel labels, framing limits and event names mirror the
 // renderer implementation, so a phone that works against the Electron host works here.
+//
+// Events the windowed bridge emits but no host-role consumer reads are deliberately
+// NOT emitted here: `signalOpen`, `signalHeld`, `progress` and `path` are subscribed
+// only by the client transport (this bridge is host-only), and neither the gateway
+// nor the host peer nor the headless remote host subscribes to them. Emitting them
+// would be dead API. `pathLost`/`pathRestored` ARE emitted — the host peer consumes
+// them, with the renderer semantics (lost on a failed peer connection, restored on
+// the next connected one).
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -923,7 +931,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         state.pathLost = false;
         this.#reportConnected(state);
         if (restored) this.emit("pathRestored", state.peerId);
-      } else if (phase === "failed" || phase === "disconnected") {
+      } else if (phase === "failed") {
+        // Renderer parity: a transient `disconnected` runs path recovery there and
+        // only a `failed` connection reports the path lost. Recovery itself is an
+        // ICE-restart concern (driven here by the Signal `ice-restart` message).
         if (state.connected && !state.pathLost) {
           state.pathLost = true;
           this.emit("pathLost", state.peerId);
@@ -1005,6 +1016,9 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     };
     channel.onclose = () => {
       if (state.closed || state.channels.get(kind) !== channel) return;
+      // Renderer parity: any channel close drops the whole peer (its
+      // dropConnection), the desktop channel included. Carving desktop out is
+      // remote-desktop work, not a bridge tweak — see issue Server #15.
       this.#closeConnection(host, state, true);
     };
   }
