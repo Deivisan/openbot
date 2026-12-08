@@ -22,9 +22,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 const MIB = 1024 * 1024;
 const GIB = MIB * 1024;
@@ -88,6 +88,7 @@ if (existsSync(socketPath)) {
 }
 
 import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
+import { sourceText } from "@openbot/i18n/source";
 import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
@@ -95,12 +96,27 @@ import { AgentStore } from "../../../src/backend/agent-store";
 import { MailboxStore } from "../../../src/backend/mailbox-store";
 import { OpenBotDatabase } from "../../../src/backend/openbot-database";
 // --- real repository modules (loaded through the electron cache shim) -------------
+import { PASSWORD_MANAGER_BRANDS } from "../../../src/backend/password-vault";
+import { passwordVaultRouter } from "../../../src/backend/password-vault-router";
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
+import { managedBitwardenCli } from "../../../src/main/bitwarden-cli-installer";
+import { BitwardenConnectorService } from "../../../src/main/bitwarden-connector-service";
+import { BitwardenConnectorStore } from "../../../src/main/bitwarden-connector-store";
+import { OnePasswordConnectorService } from "../../../src/main/onepassword-connector-service";
+import { OnePasswordConnectorStore } from "../../../src/main/onepassword-connector-store";
+import { EncryptedRecordStore } from "../../../src/main/password-managers/encrypted-record-store";
+import { PasswordManagersService } from "../../../src/main/password-managers/password-managers-service";
+import { managedProtonPassCli } from "../../../src/main/password-managers/proton-pass-cli-installer";
+import { ProtonPassDriver, protonPassRecordSchema } from "../../../src/main/password-managers/proton-pass-driver";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
+import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
+import { AGENT_CERTIFICATES_FILE, agentCertificateEnvironment } from "../../../src/main/system-certificates";
 import { TeamApiServer } from "../../../src/main/team-api-server";
 import { TeamStore } from "../../../src/main/team-store";
+import { VaultService } from "../../../src/main/vault-service";
+import { VaultStore } from "../../../src/main/vault-store";
 import { HeadlessBrowserHost } from "./headless-browser-host";
 import { spawnAgentDatabaseHostBun } from "./headless-database-host";
 import { HeadlessRemoteHost } from "./headless-remote-host";
@@ -166,14 +182,128 @@ const mailbox = new MailboxStore(userData, store.sharedRoot, database);
 // node:crypto), so provider keys persist with neither dbus nor a keyring; the free
 // OpenCode Zen models (deepseek-v4.1-flash-free) need no key at all.
 const secretStorage = createSecretStorage({ keyPath: join(userData, SECRET_STORAGE_KEY_FILE) });
+// The headless cipher is the object form the native host passes around
+// (application-services.ts builds `secretCipher` from Electron safeStorage; here
+// secretStorage.cipher(...) yields the same { canPersist, encrypt, decrypt } shape
+// over the obk1 file key — no dbus/keyring on the phone).
+const secretCipher = secretStorage.cipher(() => "The headless secret storage is unavailable.");
 const providerCredentials = new ProviderCredentialStore(
   join(userData, "openbot-provider-credentials-v1.json"),
-  secretStorage.cipher(() => "The headless secret storage is unavailable."),
+  secretCipher,
 );
 const credentialLoadError = await Effect.runPromise(providerCredentials.load() as never);
 if (credentialLoadError) {
   console.warn("OpenBot could not read the provider key file. It was left unchanged.", String(credentialLoadError));
 }
+
+// --- vault + password-manager connectors (real services, encrypted stores) --------------
+// Issue Server #13: mirror of application-services.ts:2086-2155. Stores are the real
+// encrypted record stores over the same secretCipher the provider envelope uses, so the
+// vault persists with neither dbus nor a keyring. Every load is non-fatal (catch -> warn):
+// a broken vault file must never take the host down at boot; the services then report
+// their honest unavailable/disconnected status over the team API instead of 500s.
+//
+// CLI installs: runtimeTarget(process.platform, process.arch) — linux-arm64 is a pinned
+// archive for all three installers (bitwarden `bw-bit-linux-arm64`, 1Password and Proton
+// Pass `pass-cli-linux-aarch64`, each sha256-pinned in its installer module), so the
+// managed install is wired exactly like native. The target is null only on unsupported
+// platform/arch combos, where the connector honestly reports no CLI to install yet; a
+// `bw`/`op`/`pass-cli` already on PATH is still found by each service's own finder.
+//
+// openExternal: the native host passes Electron's shell.openExternal (via openLink). The
+// only headless caller is OnePasswordConnectorService.openApp ("onepassword://" with a
+// download-page fallback) — there is no browser/shell to open anything with here, so the
+// adapter logs the URL for the operator and resolves without opening. Connector status
+// (CLI presence / connection state) stays the source of truth and reports unavailable
+// honestly; nothing is downloaded or opened on the user's behalf.
+//
+// Not mirrored: routeOnePasswordFetchThroughSession (Electron session fetch routing —
+// there is no Electron session under Bun) and the systemCertificatesFile for Bitwarden is
+// resolved from the same agent-certificates file the native host uses, when readable.
+const VAULT_FILE = "openbot-vault-v1.json";
+const BITWARDEN_CONNECTOR_FILE = "openbot-bitwarden-connector-v1.json";
+const ONEPASSWORD_CONNECTOR_FILE = "openbot-onepassword-connector-v1.json";
+const PROTONPASS_CONNECTOR_FILE = "openbot-protonpass-connector-v1.json";
+
+const certificateEnvironment: { SSL_CERT_FILE?: string } = (await Effect.runPromise(
+  agentCertificateEnvironment(join(userData, AGENT_CERTIFICATES_FILE)) as never,
+).catch((error) => {
+  console.warn("Could not read the agent certificates file for the Bitwarden connector.", String(error));
+  return {} as { SSL_CERT_FILE?: string };
+})) as { SSL_CERT_FILE?: string };
+
+const headlessOpenExternal = async (url: string): Promise<void> => {
+  console.log(`openExternal (headless, not opened): ${url}`);
+};
+
+const bitwardenCliTarget = runtimeTarget(process.platform, process.arch);
+const bitwardenDataDirectory = join(userData, "provider-state", "bitwarden-host");
+const bitwardenConnector = new BitwardenConnectorService({
+  ...(certificateEnvironment.SSL_CERT_FILE ? { systemCertificatesFile: certificateEnvironment.SSL_CERT_FILE } : {}),
+  host: {
+    store: new BitwardenConnectorStore(join(userData, BITWARDEN_CONNECTOR_FILE), secretCipher),
+    dataDirectory: bitwardenDataDirectory,
+    installCli: bitwardenCliTarget
+      ? (signal) =>
+          managedBitwardenCli({
+            directory: join(userData, "provider-state", "bitwarden-cli"),
+            dataDirectory: bitwardenDataDirectory,
+            target: bitwardenCliTarget,
+            signal,
+          })
+      : null,
+  },
+});
+await Effect.runPromise(bitwardenConnector.load() as never).catch((error) =>
+  console.warn("The Bitwarden connector did not load.", String(error)),
+);
+
+const vault = new VaultService({
+  store: new VaultStore(join(userData, VAULT_FILE), secretCipher),
+  canPersist: secretCipher.canPersist,
+});
+await Effect.runPromise(vault.load() as never).catch((error) =>
+  console.warn("The vault did not load.", String(error)),
+);
+
+const onePasswordCliTarget = runtimeTarget(process.platform, process.arch);
+const onePasswordConnector = new OnePasswordConnectorService({
+  store: new OnePasswordConnectorStore(join(userData, ONEPASSWORD_CONNECTOR_FILE), secretCipher),
+  hostName: hostname(),
+  appVersion: "0.1-headless",
+  cliInstall: onePasswordCliTarget
+    ? { directory: join(userData, "provider-state", "1password-cli"), target: onePasswordCliTarget }
+    : null,
+  openExternal: headlessOpenExternal,
+});
+await Effect.runPromise(onePasswordConnector.load() as never).catch((error) =>
+  console.warn("The 1Password connector did not load.", String(error)),
+);
+
+const protonPassCliTarget = runtimeTarget(process.platform, process.arch);
+const passwordManagers = new PasswordManagersService([
+  new ProtonPassDriver({
+    store: new EncryptedRecordStore({
+      path: join(userData, PROTONPASS_CONNECTOR_FILE),
+      cipher: secretCipher,
+      decode: Schema.decodeUnknownSync(protonPassRecordSchema),
+      unreadable: sourceText("error.connector.protonPassFileUnreadable"),
+    }),
+    dataDirectory: join(userData, "provider-state", "protonpass-host"),
+    hostName: hostname(),
+    installCli: protonPassCliTarget
+      ? (signal) =>
+          managedProtonPassCli({
+            directory: join(userData, "provider-state", "protonpass-cli"),
+            target: protonPassCliTarget,
+            signal,
+          })
+      : null,
+  }),
+]);
+await Effect.runPromise(passwordManagers.load() as never).catch((error) =>
+  console.warn("The password managers did not load.", String(error)),
+);
 
 // --- shared tables (real supervisor + REAL host child, spawned under Bun) --------------
 // Native (application-services.ts:1784): AgentTables over the shared agent-data.db with
@@ -220,6 +350,21 @@ const agentService = new AgentService({
   tables: tables as never,
   hostMemory,
   hostTurnLimits: { turnLimit: () => turnLimit(), agentTaskLimit: () => 16 },
+  // Native (application-services.ts:2469-2473, :2570-2576): the agent tool router asks
+  // which password managers are connected, fills logins through the routed vaults and
+  // exposes the local vault's cards/contacts presence per agent.
+  passwordManagerConnected: (manager: string) => {
+    if (manager === "onepassword") return onePasswordConnector.connected();
+    if (manager === "bitwarden") return bitwardenConnector.connected();
+    return passwordManagers.list().some((status) => status.manager === manager && status.state === "connected");
+  },
+  passwordVault: passwordVaultRouter([
+    { prefix: "", name: PASSWORD_MANAGER_BRANDS.onepassword, vault: onePasswordConnector },
+    { prefix: "bitwarden:", name: PASSWORD_MANAGER_BRANDS.bitwarden, vault: bitwardenConnector },
+    ...passwordManagers.routes(),
+    { prefix: "openbot:", name: "the OpenBot Vault", vault: vault.logins },
+  ]),
+  vaultItems: vault.items,
 } as never);
 
 // --- team identity (real store) --------------------------------------------------------
@@ -255,6 +400,14 @@ const teamApi = new TeamApiServer({
   // The routine-check-scripts routes only need list/get (routine-check-scripts-v1);
   // AgentService already owns the store, so the headless host gets the capability free.
   routineRunPlaces: agentService.routineRecords as never,
+  // Issue Server #13: the vault/password-manager handles (TeamApiOptions in
+  // src/main/team-api/dependencies.ts). Present, the routes announce their
+  // capabilities (vault-v1..v4, password-managers-v1, *-connector-v1) instead of
+  // answering vaultUnsupported/connectorsUnsupported.
+  vault,
+  passwordManagers,
+  onePasswordConnector,
+  bitwardenConnector,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
@@ -440,6 +593,11 @@ async function shutdown(_signal: string): Promise<void> {
   const fail = setTimeout(() => process.exit(0), 5_000);
   fail.unref();
   await remoteHost.stop().catch(() => undefined);
+  // VaultService has no dispose (stateless over its store); the connectors and the
+  // password-manager drivers abort in-flight CLI work and drop sessions.
+  await Effect.runPromise(passwordManagers.dispose() as never).catch(() => undefined);
+  await Effect.runPromise(onePasswordConnector.dispose() as never).catch(() => undefined);
+  await Effect.runPromise(bitwardenConnector.dispose() as never).catch(() => undefined);
   (tables as unknown as { dispose(): void }).dispose();
   await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   await Effect.runPromise(serverMode.close() as never).catch(() => undefined);
