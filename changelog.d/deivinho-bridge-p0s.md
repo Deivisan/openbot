@@ -7,3 +7,7 @@
 - A denied permission no longer ends the host connection, while a busy host does; closing a host now reports the host itself as disconnected.
 - TURN credentials are renewed every 45 minutes and fresh ICE servers reach every live connection, and a Signal socket that never answers ready closes and reconnects after 30 s.
 - A remote host that cannot publish at boot now retries with backoff until it succeeds, including when the account signs in later.
+
+### Added
+
+- The headless gates now typecheck the headless host, so a missing import can no longer reach the device unnoticed.
