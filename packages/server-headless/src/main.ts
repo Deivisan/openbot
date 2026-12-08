@@ -356,17 +356,41 @@ const accountReady = Effect.runPromise(centralAuth.initialize() as never)
 // is signed in. The Electron host does that from the app; a headless host has no app, so
 // it publishes as soon as the account session is restored. OPENBOT_HEADLESS_PUBLISH=0
 // keeps the host loopback-only (the offline harness).
-void accountReady.then(async (state) => {
-  if (process.env.OPENBOT_HEADLESS_PUBLISH === "0") return;
-  if ((state as { status?: string } | null)?.status !== "signed_in") return;
-  if (!teamStore.configured || !teamStore.getIdentity()) return;
-  try {
-    await remoteHost.start();
-    console.log(`remote=online host=${remoteHost.status().hostId}`);
-  } catch (error) {
-    console.warn("The remote host did not publish.", error instanceof Error ? error.message : String(error));
+const PUBLISH_RETRY_INITIAL_MS = 5_000;
+const PUBLISH_RETRY_MAX_MS = 300_000;
+const PUBLISH_ACCOUNT_WAIT_MS = 30_000;
+
+function sleepPublish(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+let publishStopped = false;
+
+async function publishRemoteHost(): Promise<void> {
+  let delay = PUBLISH_RETRY_INITIAL_MS;
+  while (!publishStopped) {
+    if (process.env.OPENBOT_HEADLESS_PUBLISH === "0") return;
+    const signedIn = centralAuth.getState().status === "signed_in";
+    if (!signedIn || !teamStore.configured || !teamStore.getIdentity()) {
+      await sleepPublish(PUBLISH_ACCOUNT_WAIT_MS);
+      continue;
+    }
+    try {
+      await remoteHost.start();
+      console.log(`remote=online host=${remoteHost.status().hostId}`);
+      return;
+    } catch (error) {
+      console.warn("The remote host did not publish.", error instanceof Error ? error.message : String(error));
+      await sleepPublish(delay);
+      delay = Math.min(PUBLISH_RETRY_MAX_MS, delay * 2);
+    }
   }
-});
+}
+
+void accountReady.then(() => void publishRemoteHost());
 // Native (application-services.ts:4263): the shared database host prewarms in the
 // background once the socket is already serving.
 void Effect.runPromise(tables.prewarm() as never).catch(() => undefined);
@@ -412,6 +436,7 @@ void Effect.runPromise(agentService.initialize() as never)
   );
 
 async function shutdown(signal: string): Promise<void> {
+  publishStopped = true;
   const fail = setTimeout(() => process.exit(0), 5_000);
   fail.unref();
   await remoteHost.stop().catch(() => undefined);
