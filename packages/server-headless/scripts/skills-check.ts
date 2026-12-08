@@ -153,7 +153,7 @@ const env = {
   OPENBOT_HEADLESS_USER_DATA: bootUser,
   OPENBOT_HEADLESS_CONTROL_DIR: bootControl,
   OPENBOT_HEADLESS_PUBLISH: "0",
-  OPENBOT_HEADLESS_MODEL: "deepseek-v4.1-flash-free",
+  OPENBOT_HEADLESS_MODEL: "opencode/deepseek-v4.1-flash-free",
   OPENBOT_HEADLESS_PROVIDER: "opencode",
 };
 const child = spawn(BUN, [join(SRC, "main.ts")], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -168,7 +168,7 @@ async function call(port: number, path: string, token: string | null, body: unkn
     headers: {
       "Content-Type": "application/json",
       "OpenBot-Capabilities": CAPABILITIES,
-      "OpenBot-Protocol-Version": "1",
+      "OpenBot-Protocol-Version": "4",
       "OpenBot-App-Version": "0.1-headless",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
@@ -197,26 +197,52 @@ try {
   report("owner login", login.status === 200 && Boolean(token), `status=${login.status}`);
   if (!token) throw new Error("no session token from login");
 
-  // The model pin creates the first agent in the background; poll until it exists.
+  // The model pin creates the first agent once the agent service initializes; that
+  // initialization probes the provider binaries and can lag or fail on a host without
+  // them, so fall back to creating the roster entry over HTTP (protocol 4 accepts the
+  // opencode default provider).
   let agentId: string | null = null;
   let workspacePath: string | null = null;
-  const agentDeadline = Date.now() + 20_000;
-  while (Date.now() < agentDeadline && !agentId) {
+  const listAgents = async (): Promise<Array<{ id: string; workspacePath?: string }>> => {
     const response = await fetch(`http://127.0.0.1:${port}/v1/agents`, {
       headers: {
         Authorization: `Bearer ${token}`,
         "OpenBot-Capabilities": CAPABILITIES,
-        "OpenBot-Protocol-Version": "1",
+        "OpenBot-Protocol-Version": "4",
         "OpenBot-App-Version": "0.1-headless",
       },
     });
-    const agents = (await response.json().catch(() => [])) as Array<{ id: string; workspacePath?: string }>;
+    return (await response.json().catch(() => [])) as Array<{ id: string; workspacePath?: string }>;
+  };
+  const agentDeadline = Date.now() + 8_000;
+  while (Date.now() < agentDeadline && !agentId) {
+    const agents = await listAgents();
     agentId = agents[0]?.id ?? null;
     workspacePath = agents[0]?.workspacePath ?? null;
     if (!agentId) await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  report("boot created an agent", Boolean(agentId), agentId ?? "none");
-  if (!agentId) throw new Error("no agent appeared after boot");
+  if (!agentId) {
+    const created = await call(port, "/v1/agents", token, {
+      name: "Headless",
+      description: "The headless skills check agent.",
+      avatarSeed: "openbot-headless",
+      avatarHue: null,
+      initialMessage: "Say ready and nothing else.",
+      provider: "opencode",
+      model: "opencode/deepseek-v4.1-flash-free",
+    });
+    const createdAgent = created.json as { id?: string; workspacePath?: string } | null;
+    agentId = createdAgent?.id ?? null;
+    workspacePath = createdAgent?.workspacePath ?? null;
+    report("agent created over HTTP (model pin had not run)", created.status >= 200 && created.status < 300 && Boolean(agentId), `status=${created.status}`);
+  }
+  if (!agentId) {
+    const agents = await listAgents();
+    agentId = agents[0]?.id ?? null;
+    workspacePath = agents[0]?.workspacePath ?? null;
+  }
+  report("boot has an agent", Boolean(agentId), agentId ?? "none");
+  if (!agentId) throw new Error(`no agent appeared after boot (server output tail: ${output.slice(-500)})`);
 
   const list = await call(port, "/v1/admin/skills/list", token, { agentId });
   report(
