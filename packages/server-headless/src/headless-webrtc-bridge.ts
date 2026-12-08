@@ -476,8 +476,18 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       }
       case "peer-ready": {
         if (message.connectionId === null) return;
+        const bySession = this.#connectionForSession(host, message.sessionId);
+        if (message.resumed && bySession && !bySession.closed) {
+          if (bySession.connectionId !== message.connectionId) {
+            host.connections.delete(bySession.connectionId);
+            bySession.connectionId = message.connectionId;
+            host.connections.set(bySession.connectionId, bySession);
+          }
+          return;
+        }
         const existing = host.connections.get(message.connectionId);
         if (existing) this.#closeConnection(host, existing, true);
+        if (bySession && bySession !== existing) this.#closeConnection(host, bySession, true);
         const connection: Connection = {
           peerId: randomUUID(),
           connectionId: message.connectionId,
@@ -600,6 +610,14 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
   #connectionFor(host: HostState, connectionId: string | null): Connection | null {
     if (!connectionId) return null;
     return host.connections.get(connectionId) ?? null;
+  }
+
+  #connectionForSession(host: HostState, sessionId: string | null): Connection | null {
+    if (!sessionId) return null;
+    for (const connection of host.connections.values()) {
+      if (connection.sessionId === sessionId) return connection;
+    }
+    return null;
   }
 
   #sendSignal(host: HostState, message: unknown): void {
