@@ -15,12 +15,21 @@
 //
 // The signal handshake, channel labels, framing limits and event names mirror the
 // renderer implementation, so a phone that works against the Electron host works here.
+//
+// Events the windowed bridge emits but no host-role consumer reads are deliberately
+// NOT emitted here: `signalOpen`, `signalHeld`, `progress` and `path` are subscribed
+// only by the client transport (this bridge is host-only), and neither the gateway
+// nor the host peer nor the headless remote host subscribes to them. Emitting them
+// would be dead API. `pathLost`/`pathRestored` ARE emitted — the host peer consumes
+// them, with the renderer semantics (lost on a failed peer connection, restored on
+// the next connected one).
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { decodeSignalServerMessage } from "@openbot/contracts/signal-protocol/decode";
 import {
   type IceServer,
+  SIGNAL_CLIENT_RECONNECT_GRACE_MS,
   SIGNAL_HOME_WATCH_CAPABILITY,
   SIGNAL_NO_READY_CLOSE_CODE,
   SIGNAL_PROTOCOL_VERSION,
@@ -39,7 +48,34 @@ export type TeamWebRtcChannel = "rpc" | "events" | "files" | "desktop";
 
 const DESKTOP_CHANNEL_LABEL = "openbot.remote-desktop.signal.v1";
 const CHANNEL_KINDS: TeamWebRtcChannel[] = ["rpc", "events", "files", "desktop"];
+/** Fallback frame ceiling when the connection exposes no SCTP message limit. */
 const MAXIMUM_FRAME_BYTES = 64 * 1024;
+/**
+ * How long (in Signal-online time) a peer may go without being re-announced
+ * after a reconnect before the host drops it as a ghost. Mirrors the
+ * renderer's CLIENT_RECONFIRM_MS: the client reconnect grace plus one minute.
+ */
+export const CLIENT_RECONFIRM_MS = SIGNAL_CLIENT_RECONNECT_GRACE_MS + 60_000;
+
+/**
+ * The largest frame this peer may send, from the negotiated SCTP limit.
+ *
+ * Chromium's `RTCSctpTransport.maxMessageSize` is the REMOTE peer's advertised
+ * limit; werift stores that same value in `remoteMaxMessageSize` (its own
+ * `maxMessageSize` is the local advertised limit). Prefer the remote value,
+ * then the local one a werift version exposes under the spec name, then the
+ * 64 KiB ceiling the bridge used before. The framing encoder caps the result
+ * at the protocol maximum either way.
+ */
+export function negotiatedMaximumFrameBytes(
+  sctp: { remoteMaxMessageSize?: unknown; maxMessageSize?: unknown } | null | undefined,
+): number {
+  const remote = sctp?.remoteMaxMessageSize;
+  if (typeof remote === "number" && Number.isFinite(remote) && remote > 0) return Math.floor(remote);
+  const local = sctp?.maxMessageSize;
+  if (typeof local === "number" && Number.isFinite(local) && local > 0) return Math.floor(local);
+  return MAXIMUM_FRAME_BYTES;
+}
 const SIGNAL_RECONNECT_MIN_MS = 1_000;
 const SIGNAL_RECONNECT_MAX_MS = 30_000;
 const SIGNAL_HANDLER_TIMEOUT_MS = 30_000;
@@ -93,6 +129,10 @@ interface HostState {
   attempts: number;
   retryAt: number;
   signalChain: Promise<void>;
+  /** Sessions still owed a peer-ready after the last hello, with the online ms left. */
+  unconfirmedSessions: Map<string, number>;
+  reconfirmClockStartedAt: number | null;
+  reconfirmTimer: ReturnType<typeof setTimeout> | null;
   /**
    * Set while the gateway moves this host to another Signal home: the close of the old
    * socket must not schedule a reconnect, and the caller waits for the next `ready`.
@@ -130,10 +170,16 @@ function errorText(error: unknown): string {
 
 export class HeadlessTeamWebRtcBridge extends EventEmitter {
   readonly #hosts = new Map<string, HostState>();
+  readonly #clientReconfirmMs: number;
   #disposed = false;
 
-  constructor() {
+  constructor(options: { clientReconfirmMs?: number } = {}) {
     super();
+    const requested = options.clientReconfirmMs;
+    this.#clientReconfirmMs =
+      typeof requested === "number" && Number.isFinite(requested) && requested > 0
+        ? Math.floor(requested)
+        : CLIENT_RECONFIRM_MS;
     // Each connected peer adds "disconnected"/"closed" handlers per connection and
     // removes them on teardown; with more than 10 peers the Node default cap would
     // log a spurious MaxListenersExceededWarning. The listeners are bounded by the
@@ -194,6 +240,9 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       attempts: 0,
       retryAt: 0,
       signalChain: Promise.resolve(),
+      unconfirmedSessions: new Map(),
+      reconfirmClockStartedAt: null,
+      reconfirmTimer: null,
       move: null,
     };
     this.#hosts.set(input.peerId, host);
@@ -216,6 +265,11 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
   }).bind(this);
 
   #move(host: HostState, signalUrl: string, token: string): Promise<void> {
+    // Mirror the renderer: a client whose rpc channel is not open cannot survive
+    // the move, so drop it now instead of carrying a half-open peer to the new home.
+    for (const connection of [...host.connections.values()]) {
+      if (connection.channels.get("rpc")?.readyState !== "open") this.#closeConnection(host, connection, true);
+    }
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (host.move?.timer !== timer) return;
@@ -305,16 +359,18 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     channel: TeamWebRtcChannel,
     data: string | ArrayBuffer,
   ) {
-    const target = this.#channel(peerId, channel);
-    if (!target || target.readyState !== "open") throw new Error("The WebRTC channel is not open.");
-    const frames = encodeTeamWebRtcPayload(data, MAXIMUM_FRAME_BYTES);
+    const target = this.#target(peerId, channel);
+    if (!target || target.channel.readyState !== "open") throw new Error("The WebRTC channel is not open.");
+    const sctp = (target.connection as unknown as { sctp?: { remoteMaxMessageSize?: unknown; maxMessageSize?: unknown } | null })
+      .sctp;
+    const frames = encodeTeamWebRtcPayload(data, negotiatedMaximumFrameBytes(sctp));
     if (process.env.DEBUG_SIGNAL)
       console.log(
         `[bridge] send ${channel} frames=${frames.length} kind=${frames.map((f) => (typeof f === "string" ? "t" : "b")).join("")}`,
       );
     for (const frame of frames) {
-      yield* Effect.promise(() => this.#waitForDrain(target));
-      target.send(typeof frame === "string" ? frame : Buffer.from(frame));
+      yield* Effect.promise(() => this.#waitForDrain(target.channel));
+      target.channel.send(typeof frame === "string" ? frame : Buffer.from(frame));
     }
   }).bind(this);
 
@@ -342,10 +398,16 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     });
   }
 
-  #channel(peerId: string, kind: TeamWebRtcChannel): RTCDataChannel | null {
+  #target(
+    peerId: string,
+    kind: TeamWebRtcChannel,
+  ): { connection: RTCPeerConnection; channel: RTCDataChannel } | null {
     for (const host of this.#hosts.values()) {
       for (const connection of host.connections.values()) {
-        if (connection.peerId === peerId) return connection.channels.get(kind) ?? null;
+        if (connection.peerId !== peerId) continue;
+        const channel = connection.channels.get(kind);
+        if (!channel || !connection.connection) return null;
+        return { connection: connection.connection, channel };
       }
     }
     return null;
@@ -377,6 +439,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         goAway: true,
       };
       socket.send(JSON.stringify(hello));
+      this.#markClientsUnconfirmed(host);
       this.#armReadyDeadline(host, socket);
     });
 
@@ -406,6 +469,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       host.socket = null;
       this.#clearReadyDeadline(host);
       this.#clearTurnRefresh(host);
+      this.#pauseClientReconfirm(host);
       if (event.code === 1008 && (refusal === null || refusal === "rate_limited"))
         host.retryAt = Date.now() + SIGNAL_RATE_LIMIT_HOLD_MS;
       const terminal = TERMINAL_CLOSE_CODES.has(event.code);
@@ -501,6 +565,74 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     host.turnRefreshTimer = null;
   }
 
+  // --- client re-confirmation (renderer parity) -------------------------------------
+  //
+  // Every hello marks the live sessions unconfirmed; a peer-ready for the session
+  // confirms it again. The clock only runs while the Signal socket is ready
+  // (online time): it pauses on socket close, so an outage does not burn the
+  // grace. A session still unconfirmed when its online budget runs out is a
+  // ghost (the server no longer knows it, yet its peer connection lingers) and
+  // is dropped. Healthy sessions are confirmed by the resumed peer-ready that
+  // follows every reconnect, so they never expire.
+
+  #markClientsUnconfirmed(host: HostState): void {
+    this.#pauseClientReconfirm(host);
+    for (const connection of host.connections.values()) {
+      if (connection.sessionId && !host.unconfirmedSessions.has(connection.sessionId))
+        host.unconfirmedSessions.set(connection.sessionId, this.#clientReconfirmMs);
+    }
+  }
+
+  #armClientReconfirm(host: HostState): void {
+    host.reconfirmClockStartedAt ??= Date.now();
+    this.#scheduleClientReconfirm(host);
+  }
+
+  #pauseClientReconfirm(host: HostState): void {
+    const startedAt = host.reconfirmClockStartedAt;
+    if (startedAt === null) {
+      this.#scheduleClientReconfirm(host);
+      return;
+    }
+    host.reconfirmClockStartedAt = null;
+    const onlineMs = Date.now() - startedAt;
+    for (const [sessionId, remainingMs] of host.unconfirmedSessions)
+      host.unconfirmedSessions.set(sessionId, Math.max(0, remainingMs - onlineMs));
+    this.#scheduleClientReconfirm(host);
+  }
+
+  #scheduleClientReconfirm(host: HostState): void {
+    if (host.reconfirmTimer) clearTimeout(host.reconfirmTimer);
+    host.reconfirmTimer = null;
+    const startedAt = host.reconfirmClockStartedAt;
+    if (startedAt === null || host.unconfirmedSessions.size === 0) return;
+    const dueAt = startedAt + Math.min(...host.unconfirmedSessions.values());
+    host.reconfirmTimer = setTimeout(() => {
+      host.reconfirmTimer = null;
+      this.#endUnconfirmedSessions(host);
+    }, Math.max(0, dueAt - Date.now()));
+    host.reconfirmTimer.unref?.();
+  }
+
+  #endUnconfirmedSessions(host: HostState): void {
+    const startedAt = host.reconfirmClockStartedAt;
+    if (host.closed || startedAt === null) return;
+    const onlineMs = Date.now() - startedAt;
+    const expired = [...host.unconfirmedSessions]
+      .filter(([, remainingMs]) => remainingMs <= onlineMs)
+      .map(([sessionId]) => sessionId);
+    this.#endSessions(host, expired);
+    this.#scheduleClientReconfirm(host);
+  }
+
+  #endSessions(host: HostState, sessionIds: readonly string[]): void {
+    for (const sessionId of sessionIds) {
+      host.unconfirmedSessions.delete(sessionId);
+      const connection = this.#connectionForSession(host, sessionId);
+      if (connection) this.#closeConnection(host, connection, true);
+    }
+  }
+
   #failSignal(host: HostState, code: string, message: string): void {
     this.emit("error", host.peerId, code, message, false);
     try {
@@ -533,6 +665,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
             }
           }
           this.emit("signalReady", host.peerId);
+          this.#armClientReconfirm(host);
           this.#armTurnRefresh(host, SIGNAL_TURN_REFRESH_INTERVAL_MS);
           return;
         }
@@ -541,6 +674,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           connection.connection.setConfiguration(this.#iceConfiguration(host));
           await this.#flushCandidates(connection);
         }
+        // Any ready on the live socket means the Signal clock is online again.
+        this.#armClientReconfirm(host);
         return;
       }
       case "host-waiting": {
@@ -570,6 +705,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         return;
       }
       case "peer-ready": {
+        // The server re-announcing the session is the re-confirmation, resumed or not.
+        if (message.sessionId) host.unconfirmedSessions.delete(message.sessionId);
         if (message.connectionId === null) return;
         const bySession = this.#connectionForSession(host, message.sessionId);
         if (message.resumed && bySession && !bySession.closed) {
@@ -794,7 +931,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         state.pathLost = false;
         this.#reportConnected(state);
         if (restored) this.emit("pathRestored", state.peerId);
-      } else if (phase === "failed" || phase === "disconnected") {
+      } else if (phase === "failed") {
+        // Renderer parity: a transient `disconnected` runs path recovery there and
+        // only a `failed` connection reports the path lost. Recovery itself is an
+        // ICE-restart concern (driven here by the Signal `ice-restart` message).
         if (state.connected && !state.pathLost) {
           state.pathLost = true;
           this.emit("pathLost", state.peerId);
@@ -876,6 +1016,9 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     };
     channel.onclose = () => {
       if (state.closed || state.channels.get(kind) !== channel) return;
+      // Renderer parity: any channel close drops the whole peer (its
+      // dropConnection), the desktop channel included. Carving desktop out is
+      // remote-desktop work, not a bridge tweak — see issue Server #15.
       this.#closeConnection(host, state, true);
     };
   }
@@ -910,6 +1053,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     }
     state.connection = null;
     host.connections.delete(state.connectionId);
+    if (state.sessionId && host.unconfirmedSessions.delete(state.sessionId)) this.#scheduleClientReconfirm(host);
     if (notify) this.emit("disconnected", state.peerId);
   }
 
@@ -921,6 +1065,10 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     host.reconnectTimer = null;
     this.#clearReadyDeadline(host);
     this.#clearTurnRefresh(host);
+    if (host.reconfirmTimer) clearTimeout(host.reconfirmTimer);
+    host.reconfirmTimer = null;
+    host.reconfirmClockStartedAt = null;
+    host.unconfirmedSessions.clear();
     for (const state of [...host.connections.values()]) this.#closeConnection(host, state, true);
     this.emit("disconnected", host.peerId);
     const socket = host.socket;

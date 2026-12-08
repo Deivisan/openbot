@@ -10,7 +10,7 @@ import { TEAM_PROTOCOL_V2_CHANNELS } from "@openbot/contracts/team-protocol/webr
 import { encodeTeamWebRtcPayload, TeamWebRtcPayloadDecoder } from "@openbot/team-client/webrtc-framing";
 import { Effect } from "effect";
 import { RTCPeerConnection } from "werift";
-import { HeadlessTeamWebRtcBridge } from "../src/headless-webrtc-bridge";
+import { HeadlessTeamWebRtcBridge, negotiatedMaximumFrameBytes } from "../src/headless-webrtc-bridge";
 
 const VERSION = 1;
 const HOST_TOKEN = "host-ticket-for-test";
@@ -48,11 +48,56 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// Negotiated frame ceiling: the remote SCTP limit wins, then the local one
+// exposed under the spec name, then the historical 64 KiB fallback.
+const frameLimitCases: Array<[unknown, number]> = [
+  [{ remoteMaxMessageSize: 16_384 }, 16_384],
+  [{ remoteMaxMessageSize: 0, maxMessageSize: 32_768 }, 32_768],
+  [{ maxMessageSize: 131_072 }, 131_072],
+  [{ remoteMaxMessageSize: Number.POSITIVE_INFINITY }, 65_536],
+  [{}, 65_536],
+  [null, 65_536],
+  [undefined, 65_536],
+];
+for (const [sctp, expected] of frameLimitCases) {
+  const actual = negotiatedMaximumFrameBytes(sctp as never);
+  if (actual !== expected) throw new Error(`negotiatedMaximumFrameBytes(${JSON.stringify(sctp)}) = ${actual}, expected ${expected}`);
+}
+log("frame-limit=OK remote=16384B local=32768B fallback=65536B");
+
 // --- local signal server -------------------------------------------------------------
 
 const hostSocket = deferred<Socket>();
 const clientSocket = deferred<Socket>();
 let hostAnswered = false;
+// What the fake Signal sends after a host hello: a fresh peer, a resumed peer
+// (the healthy reconnect/move case), or nothing (a ghost the host must drop).
+let hostHelloMode: "fresh" | "resume" | "ghost" = "fresh";
+let currentHostSocket: Socket | undefined;
+
+function announceSecondPeer(): void {
+  send(currentHostSocket, {
+    type: "peer-ready",
+    version: VERSION,
+    connectionId: "connection-2",
+    sessionId: "session-2",
+    userId: "user-1",
+    membershipId: "member-1",
+    role: "owner",
+    sessionExpiresAt: Date.now() + 60_000,
+    resumed: false,
+  });
+}
+
+function closeCurrentHostSocket(): void {
+  try {
+    currentHostSocket?.close();
+  } catch {
+    // Already closed.
+  }
+}
+
+const sleep = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const debug = (message: string): void => {
   if (process.env.DEBUG_SIGNAL) console.log(`[signal] ${message}`);
@@ -78,7 +123,8 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
       debug(`recv ${String(message.type)} from ${socket.data.role}`);
       if (message.type === "hello") {
         if (message.peer === "host") {
-          if (message.token !== HOST_TOKEN || message.multiplex !== true) {
+          // A reconnect hello carries the resume token issued below, not the ticket.
+          if ((message.token !== HOST_TOKEN && message.token !== "resume-host") || message.multiplex !== true) {
             socket.send(
               JSON.stringify({
                 type: "error",
@@ -92,6 +138,7 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
           }
           socket.data.role = "host";
           hostSocket.resolve(socket);
+          currentHostSocket = socket;
           // Host slot is ready; the client connection is announced separately.
           send(socket, {
             type: "ready",
@@ -100,6 +147,7 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
             resumeToken: "resume-host",
             iceServers: [],
           });
+          if (hostHelloMode === "ghost") return;
           send(socket, {
             type: "peer-ready",
             version: VERSION,
@@ -109,7 +157,7 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
             membershipId: "member-1",
             role: "owner",
             sessionExpiresAt: Date.now() + 60_000,
-            resumed: false,
+            resumed: hostHelloMode === "resume",
           });
           return;
         }
@@ -159,7 +207,8 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
 
 // --- host bridge ---------------------------------------------------------------------
 
-const bridge = new HeadlessTeamWebRtcBridge();
+// Short re-confirm grace so the ghost phase below runs in ms, not the real ~11 min.
+const bridge = new HeadlessTeamWebRtcBridge({ clientReconfirmMs: 600 });
 const hostSignalReady = deferred<void>();
 const hostIncoming = deferred<{ peerId: string; connection: Record<string, unknown> }>();
 const hostData = deferred<{ peerId: string; channel: string; data: string | ArrayBuffer }>();
@@ -178,6 +227,34 @@ bridge.on("connected", (peerId: string, binding: { localFingerprint: string; rem
 bridge.on("error", (peerId: string, code: string, message: string) => {
   console.error(`bridge error ${peerId} ${code}: ${message}`);
 });
+
+// Later phases need every incoming/disconnected peer, not only the first.
+const incomingPeers: Array<{ peerId: string; connectionId: string }> = [];
+const disconnectedPeers: string[] = [];
+bridge.on("incoming", (peerId: string, connection: Record<string, unknown>) => {
+  incomingPeers.push({ peerId, connectionId: String(connection.connectionId) });
+});
+bridge.on("disconnected", (peerId: string) => {
+  disconnectedPeers.push(peerId);
+});
+
+async function waitForIncoming(connectionId: string, milliseconds: number): Promise<string> {
+  const deadline = Date.now() + milliseconds;
+  for (;;) {
+    const found = incomingPeers.find((entry) => entry.connectionId === connectionId);
+    if (found) return found.peerId;
+    if (Date.now() >= deadline) throw new Error(`incoming ${connectionId} timed out after ${milliseconds} ms`);
+    await sleep(25);
+  }
+}
+
+async function waitForDisconnected(peerId: string, milliseconds: number): Promise<void> {
+  const deadline = Date.now() + milliseconds;
+  while (!disconnectedPeers.includes(peerId)) {
+    if (Date.now() >= deadline) throw new Error(`disconnected ${peerId} timed out after ${milliseconds} ms`);
+    await sleep(25);
+  }
+}
 
 const startedAt = Date.now();
 await Effect.runPromise(
@@ -216,6 +293,7 @@ function nextClientPayload(milliseconds: number, label: string): Promise<Payload
   if (queued) return Promise.resolve(queued);
   return waitFor(new Promise<Payload>((resolve) => payloadWaiters.push(resolve)), milliseconds, label);
 }
+const rawFrameSizes: number[] = [];
 const decoders = new Map<string, TeamWebRtcPayloadDecoder>();
 const channels = new Map<string, import("werift").RTCDataChannel>();
 let openChannels = 0;
@@ -280,6 +358,7 @@ for (const label of CHANNEL_LABELS) {
       console.log(
         `[client] frame on ${label} ${typeof raw === "string" ? `text ${raw.length}` : `bin ${(raw as ArrayBuffer).byteLength}`}`,
       );
+    rawFrameSizes.push(typeof raw === "string" ? raw.length : (raw as ArrayBuffer).byteLength);
     const payload = decoder.push(raw);
     if (payload !== undefined) pushClientPayload({ channel: label, data: payload });
   };
@@ -328,11 +407,45 @@ log(`client<-host channel=${back.channel} bytes=${(back.data as string).length}`
 
 // Large payload: forces the binary framing path (multi-frame assembly).
 const big = "x".repeat(200_000);
+const framesBeforeBig = rawFrameSizes.length;
 await Effect.runPromise(bridge.send(received.peerId, "files", big));
 const bigBack = await nextClientPayload(10_000, "large payload");
 const bigText = typeof bigBack.data === "string" ? bigBack.data : new TextDecoder().decode(bigBack.data);
 if (bigText !== big) throw new Error(`large payload mismatch: ${bigText.length}`);
-log(`framing=OK large=${bigText.length} bytes`);
+// The werift client advertises a 64 KiB SCTP limit in its SDP, so the host must
+// frame at or below the negotiated limit (never above it, or the channel throws).
+const bigFrames = rawFrameSizes.slice(framesBeforeBig);
+if (bigFrames.length <= 1 || Math.max(...bigFrames) > 65_536)
+  throw new Error(`large payload framing wrong: ${bigFrames.length} frames, max ${Math.max(...bigFrames)} bytes`);
+log(`framing=OK large=${bigText.length} bytes frames=${bigFrames.length} maxFrame=${Math.max(...bigFrames)}`);
+
+// moveSignal: a peer without an open rpc channel is dropped at the move; the
+// healthy peer (rpc open, re-announced as resumed on the new home) survives.
+hostHelloMode = "resume";
+announceSecondPeer();
+const secondPeer = await waitForIncoming("connection-2", 5_000);
+await Effect.runPromise(
+  bridge.moveSignal({ peerId: "host-1", signalUrl: `ws://127.0.0.1:${server.port}/signal`, token: HOST_TOKEN }),
+);
+await sleep(300);
+if (!disconnectedPeers.includes(secondPeer)) throw new Error("moveSignal kept the peer whose rpc channel never opened");
+if (disconnectedPeers.includes(received.peerId)) throw new Error("moveSignal dropped the healthy peer");
+log(`moveSignal=OK droppedHalfOpen=1 keptHealthy=1`);
+
+// Client re-confirmation: after a Signal reconnect the server re-announces the
+// healthy session as resumed, which confirms it — it must survive past the grace.
+hostHelloMode = "resume";
+closeCurrentHostSocket();
+await sleep(3_500);
+if (disconnectedPeers.includes(received.peerId)) throw new Error("a resumed peer was dropped as unconfirmed");
+log("reconfirm=OK healthy resumed peer survived");
+
+// A peer the server never re-announces is a ghost: once the online grace runs
+// out the bridge drops it instead of leaking the idle peer connection.
+hostHelloMode = "ghost";
+closeCurrentHostSocket();
+await waitForDisconnected(received.peerId, 15_000);
+log("reconfirm=OK ghost peer dropped after the online grace");
 
 const elapsed = Date.now() - startedAt;
 log(`total=${elapsed} ms`);
