@@ -237,6 +237,11 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
   }).bind(this);
 
   #move(host: HostState, signalUrl: string, token: string): Promise<void> {
+    // Mirror the renderer: a client whose rpc channel is not open cannot survive
+    // the move, so drop it now instead of carrying a half-open peer to the new home.
+    for (const connection of [...host.connections.values()]) {
+      if (connection.channels.get("rpc")?.readyState !== "open") this.#closeConnection(host, connection, true);
+    }
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (host.move?.timer !== timer) return;
