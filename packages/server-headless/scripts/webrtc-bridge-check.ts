@@ -70,7 +70,7 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
     return new Response("signal", { status: 200 });
   },
   websocket: {
-    open(socket) {
+    open(_socket) {
       // The role is decided by the hello message, like the real gateway.
     },
     message(socket, raw) {
@@ -250,10 +250,8 @@ clientWs.addEventListener("message", (event) => {
   }
 });
 
-client.onicecandidate = (event: {
-  candidate: { candidate?: string; sdpMid?: string | null; sdpMLineIndex?: number | null } | null;
-}) => {
-  const candidate = event?.candidate;
+client.onicecandidate = (event) => {
+  const candidate = event.candidate;
   if (!candidate?.candidate) return;
   clientSend({
     type: "ice-candidate",
@@ -274,7 +272,7 @@ for (const label of CHANNEL_LABELS) {
   channel.onopen = () => {
     openChannels += 1;
   };
-  channel.onmessage = (event: { data: string | ArrayBuffer | Uint8Array }) => {
+  channel.onmessage = (event) => {
     const decoder = decoders.get(label);
     if (!decoder) return;
     const raw = event.data instanceof Uint8Array ? event.data.slice().buffer : (event.data as string | ArrayBuffer);
@@ -315,7 +313,8 @@ log(
 const rpc = channels.get(TEAM_PROTOCOL_V2_CHANNELS.rpc);
 if (!rpc) throw new Error("the rpc channel is not open");
 const outgoing = JSON.stringify({ route: "/v1/agents", method: "GET", probe: "client-to-host" });
-for (const frame of encodeTeamWebRtcPayload(outgoing, 64 * 1024)) rpc.send(frame);
+for (const frame of encodeTeamWebRtcPayload(outgoing, 64 * 1024))
+  rpc.send(typeof frame === "string" ? frame : Buffer.from(frame));
 const received = await waitFor(hostData.promise, 10_000, "host data");
 if (received.data !== outgoing) throw new Error(`host received a different payload: ${String(received.data)}`);
 log(`host<-client channel=${received.channel} bytes=${(received.data as string).length}`);

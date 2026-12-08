@@ -13,7 +13,8 @@
   "scripts": {
     "start": "bun src/main.ts",
     "status": "bun src/cli.ts status",
-    "quality-gates": "bun scripts/quality-gates.ts"
+    "quality-gates": "bun scripts/quality-gates.ts",
+    "typecheck": "bun ../../scripts/type-checker.ts --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@openbot/contracts": "workspace:*",

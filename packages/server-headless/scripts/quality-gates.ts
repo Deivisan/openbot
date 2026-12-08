@@ -56,7 +56,7 @@ function report(gate: string, name: string, pass: boolean, detail: string): void
   console.log(`${pass ? "PASS" : "FAIL"} ${gate} ${name}${detail ? ` — ${detail}` : ""}`);
 }
 
-function systemOverhead(name: string, run: () => Promise<string>): Promise<boolean> {
+function systemOverhead(name: string, run: () => Promise<void>): Promise<boolean> {
   return run()
     .then(() => true)
     .catch((error) => {
@@ -279,7 +279,7 @@ await systemOverhead("boot", async () => {
       samples.push(performance.now() - t0);
     }
     samples.sort((a, b) => a - b);
-    const p50 = samples[25];
+    const p50 = samples[25] ?? Number.POSITIVE_INFINITY;
     report("7 LATENCY", "p50 of 50 status requests under 10 ms", p50 < 10, `p50=${p50.toFixed(2)} ms`);
 
     // gate 8: a second instance must refuse to steal the socket.
