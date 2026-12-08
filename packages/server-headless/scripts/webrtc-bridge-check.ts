@@ -123,7 +123,8 @@ const server = Bun.serve<{ role: "host" | "client" | "unknown" }>({
       debug(`recv ${String(message.type)} from ${socket.data.role}`);
       if (message.type === "hello") {
         if (message.peer === "host") {
-          if (message.token !== HOST_TOKEN || message.multiplex !== true) {
+          // A reconnect hello carries the resume token issued below, not the ticket.
+          if ((message.token !== HOST_TOKEN && message.token !== "resume-host") || message.multiplex !== true) {
             socket.send(
               JSON.stringify({
                 type: "error",
