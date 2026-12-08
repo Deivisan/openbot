@@ -247,7 +247,7 @@ if (!teamStore.configured) {
 // --- team API (real server, loopback; port known after start) --------------------------
 let teamApiPort: number | null = null;
 const teamApi = new TeamApiServer({
-  appVersion: "0.0.3-headless",
+  appVersion: "0.0.9-headless",
   store: teamStore,
   agents: agentService as never,
   mailbox: mailbox as never,
@@ -263,7 +263,7 @@ const teamApi = new TeamApiServer({
 // window; everything above it is the repository's own host implementation.
 const remoteHost = new HeadlessRemoteHost({
   userData,
-  appVersion: "0.0.3-headless",
+  appVersion: "0.0.9-headless",
   store: teamStore as never,
   account: centralAuth as never,
   localApiPort: () => teamApiPort,
@@ -295,7 +295,7 @@ const hostStatus = () => {
 
 const serverMode = new ServerMode({
   environment: { controlSocketPath: socketPath, setupPagePort: null },
-  version: "0.0.4-headless",
+  version: "0.0.9-headless",
   centralAuth: centralAuth as never,
   host: {
     getStatus: hostStatus,
@@ -335,7 +335,7 @@ await Effect.runPromise(serverMode.listen() as never).catch((error) => {
   console.error("The control socket failed:", String(error));
   process.exit(1);
 });
-console.log(`openbot-headless 0.0.4-headless`);
+console.log(`openbot-headless 0.0.9-headless`);
 console.log(`api=${centralAuthApiUrl()}`);
 console.log(`control socket: ${socketPath}`);
 teamApiPort = await Effect.runPromise(teamApi.start()).catch((error) => {
