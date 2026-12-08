@@ -466,7 +466,15 @@ const certificateEnvironment: { SSL_CERT_FILE?: string } = (await Effect.runProm
 })) as { SSL_CERT_FILE?: string };
 
 const headlessOpenExternal = async (url: string): Promise<void> => {
-  console.log(`openExternal (headless, not opened): ${url}`);
+  // Origin only: authorize/device-flow URLs carry ephemeral state/user_code
+  // in the query, and the host log is persistent.
+  let origin = url;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    origin = "<invalid-url>";
+  }
+  console.log(`openExternal (headless, not opened): ${origin}`);
 };
 
 const bitwardenCliTarget = runtimeTarget(process.platform, process.arch);
@@ -943,12 +951,24 @@ const importChannelActor = (): { id: string; name: string } => {
   const ownerMemberId = teamStore.configured ? teamStore.getOwnerMemberId() : null;
   return { id: ownerMemberId ?? `local-user:${state.user.id}`, name: state.user.name ?? "You" };
 };
+// Staged uploads do not survive a restart (the service keeps stage metadata
+// in memory only), so sweep any leftovers from a previous boot instead of
+// leaking zip files on disk forever.
+const agentImportUploads = join(userData, "agent-import-uploads");
+try {
+  mkdirSync(agentImportUploads, { recursive: true });
+  for (const entry of readdirSync(agentImportUploads)) {
+    rmSync(join(agentImportUploads, entry), { recursive: true, force: true });
+  }
+} catch (error) {
+  console.warn("The staged agent-import uploads could not be swept.", String(error));
+}
 const agentImport = new AgentImportService(
   agentService as never,
   importSkillAccess as never,
   importChannelActor,
   undefined,
-  join(userData, "agent-import-uploads"),
+  agentImportUploads,
 );
 // Hermes import (native application-services.ts:3365-3384): the same agents/skills
 // sources, links under userData, and the profile root resolved from the env/home
@@ -1306,6 +1326,9 @@ async function shutdown(_signal: string): Promise<void> {
   const fail = setTimeout(() => process.exit(0), 5_000);
   fail.unref();
   await remoteHost.stop().catch(() => undefined);
+  // Stop accepting loopback API work first: the disposes below can take a
+  // moment, and the API must not serve requests against half-torn-down state.
+  await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   // VaultService has no dispose (stateless over its store); the connectors and the
   // password-manager drivers abort in-flight CLI work and drop sessions.
   await Effect.runPromise(passwordManagers.dispose() as never).catch(() => undefined);
@@ -1327,7 +1350,6 @@ async function shutdown(_signal: string): Promise<void> {
   (tables as unknown as { dispose(): void }).dispose();
   await Effect.runPromise(voice.shutdown()).catch(() => undefined);
   await Effect.runPromise(pushNotifications.dispose()).catch(() => undefined);
-  await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   await Effect.runPromise(serverMode.close() as never).catch(() => undefined);
   await Effect.runPromise(centralAuth.dispose() as never).catch(() => undefined);
   clearTimeout(fail);

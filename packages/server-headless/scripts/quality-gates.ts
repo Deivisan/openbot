@@ -371,7 +371,10 @@ async function runHermeticCheck(gate: string, name: string, script: string, time
   const env = { ...process.env };
   delete env.OPENBOT_HEADLESS_USER_DATA;
   delete env.OPENBOT_HEADLESS_CONTROL_DIR;
-  const child = spawn(BUN, [path], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+  // detached: the check boots main.ts as a grandchild; on timeout the whole
+  // process group must die, not just the script child (orphan hosts would
+  // keep loopback ports and tmp userData alive past the gate).
+  const child = spawn(BUN, [path], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let output = "";
   const onData = (chunk: Buffer) => {
     output += chunk;
@@ -383,7 +386,12 @@ async function runHermeticCheck(gate: string, name: string, script: string, time
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill("SIGKILL");
+    try {
+      if (child.pid) process.kill(-child.pid, "SIGKILL");
+      else child.kill("SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
   }, timeoutMs);
   const code = await new Promise<number>((resolve) => {
     child.on("error", () => resolve(-1));

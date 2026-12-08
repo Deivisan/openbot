@@ -315,7 +315,8 @@ try {
     staged.status === 200 &&
       Boolean(stageToken) &&
       (staged.json?.agents ?? []).some((candidate: Json) => candidate.key === "imported-one"),
-    `status=${staged.status} ${JSON.stringify(staged.json).slice(0, 200)}`,
+    // Never print the stage payload: its first field is the import token.
+    `status=${staged.status} agents=${(staged.json?.agents ?? []).map((candidate: Json) => String(candidate.key)).join(",")}`,
   );
   if (stageToken) {
     const applied = await call(
