@@ -219,7 +219,6 @@
     "typecheck:api": "bun run --cwd apps/auth-api typecheck",
     "typecheck:brand": "bun run --cwd packages/brand typecheck",
     "typecheck:contracts": "bun run --cwd packages/contracts typecheck",
-    "typecheck:headless": "bun run --cwd packages/server-headless typecheck",
     "typecheck:logging": "bun run --cwd packages/logging typecheck",
     "typecheck:user-errors": "bun run --cwd packages/user-errors typecheck",
     "typecheck:i18n": "bun run --cwd packages/i18n typecheck",
