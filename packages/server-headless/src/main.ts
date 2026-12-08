@@ -93,15 +93,29 @@ import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-d
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
 import { AgentStore } from "../../../src/backend/agent-store";
+import { agentLaunchPath } from "../../../src/backend/cli";
+import { DASHBOARD_FILE, DashboardStore } from "../../../src/backend/dashboard-store";
+import { DashboardRefresher, dashboardCommandEnvironment } from "../../../src/backend/dashboard-refresher";
+import { LIBRARY_FOLDERS_FILE, LibraryFoldersStore } from "../../../src/backend/library-folders-store";
 import { MailboxStore } from "../../../src/backend/mailbox-store";
 import { OpenBotDatabase } from "../../../src/backend/openbot-database";
+import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
+import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 // --- real repository modules (loaded through the electron cache shim) -------------
 import { PASSWORD_MANAGER_BRANDS } from "../../../src/backend/password-vault";
 import { passwordVaultRouter } from "../../../src/backend/password-vault-router";
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
+import { AgentImportService } from "../../../src/main/agent-import-service";
+import { AgentTemplateService } from "../../../src/main/agent-template-service";
 import { managedBitwardenCli } from "../../../src/main/bitwarden-cli-installer";
 import { BitwardenConnectorService } from "../../../src/main/bitwarden-connector-service";
 import { BitwardenConnectorStore } from "../../../src/main/bitwarden-connector-store";
+import { DashboardService } from "../../../src/main/dashboard-service";
+import { githubSkillSource } from "../../../src/main/github-skill-source";
+import { HermesImportService } from "../../../src/main/hermes-import-service";
+import { hermesRoot } from "../../../src/main/hermes-import-reader";
+import { LibraryFoldersService } from "../../../src/main/library-folders-service";
+import { LocalSkillLibrary } from "../../../src/main/local-skill-library";
 import { OnePasswordConnectorService } from "../../../src/main/onepassword-connector-service";
 import { OnePasswordConnectorStore } from "../../../src/main/onepassword-connector-store";
 import { EncryptedRecordStore } from "../../../src/main/password-managers/encrypted-record-store";
@@ -110,6 +124,8 @@ import { managedProtonPassCli } from "../../../src/main/password-managers/proton
 import { ProtonPassDriver, protonPassRecordSchema } from "../../../src/main/password-managers/proton-pass-driver";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
 import { runtimeTarget } from "../../../src/main/provider-runtime-manager";
+import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
+import { SkillMarketplaceService } from "../../../src/main/skill-marketplace-service";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
 import { AGENT_CERTIFICATES_FILE, agentCertificateEnvironment } from "../../../src/main/system-certificates";
@@ -175,6 +191,78 @@ await Effect.runPromise(store.initialize() as never).catch((error) => {
   process.exit(1);
 });
 const mailbox = new MailboxStore(userData, store.sharedRoot, database);
+
+// --- sidebar layout, library folders, dashboard and pins (issue #18, slice 1) --------
+// Native (application-services.ts:1506-1520, :1705, :1794): the stores live on the
+// userData directory and initialize before the agent service; the services wrap the
+// stores for the team API and for the agent tools. The headless host mirrors that on
+// its own userData. A store that fails to load must not take the host down: warn and
+// serve the empty snapshot instead (the native boot aborts, a headless host cannot).
+// File names mirror the native constants (SIDEBAR_LAYOUT_FILE/SIDEBAR_PINS_FILE are
+// module-private in application-services.ts; the other two are exported by their stores).
+const SIDEBAR_LAYOUT_FILE = "openbot-sidebar-layout-v1.json";
+const SIDEBAR_PINS_FILE = "openbot-sidebar-pins-v1.json";
+const sidebarLayout = new SidebarLayoutStore(join(userData, SIDEBAR_LAYOUT_FILE));
+await Effect.runPromise(sidebarLayout.initialize() as never).catch((error) =>
+  console.warn("The sidebar layout did not initialize; serving the empty layout.", String(error)),
+);
+const libraryFolders = new LibraryFoldersStore(join(userData, LIBRARY_FOLDERS_FILE));
+await Effect.runPromise(libraryFolders.initialize() as never).catch((error) =>
+  console.warn("The library folders did not initialize; serving empty folders.", String(error)),
+);
+const dashboard = new DashboardStore(join(userData, DASHBOARD_FILE));
+await Effect.runPromise(
+  // DashboardStore.initialize is an Effect.gen method: run it like the other stores.
+  dashboard.initialize() as never,
+).catch((error) => console.warn("The dashboard did not initialize; serving no cards.", String(error)));
+const sidebarPins = new SidebarPinStore(join(userData, SIDEBAR_PINS_FILE));
+await Effect.runPromise(sidebarPins.load() as never).catch((error) =>
+  console.warn("The sidebar pins did not load; serving no pins.", String(error)),
+);
+// The refresher runs the cards' shell commands with the agent's launch PATH, exactly
+// like the native context (application-services.ts:1512-1519): the workspace comes
+// from the roster store, which the headless host owns outright.
+const dashboardRefresher = new DashboardRefresher({
+  store: dashboard,
+  context: (agentId) =>
+    agentLaunchPath().pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.map((path) => ({ cwd: store.get(agentId)?.workspacePath, env: dashboardCommandEnvironment(path) })),
+    ),
+} as never);
+const dashboardService = new DashboardService({ store: dashboard, refresher: dashboardRefresher });
+// LibraryFoldersService looks files up through the storage usage service (native
+// application-services.ts:2345-2389). The headless host builds it over its real
+// sources: the shared database, the mailbox and the roster. channelFiles is left
+// unset on purpose: the headless host has no channel store wired into storage yet,
+// and the library lookup only scans the host scope, which never reads it.
+let extrasAgentSource: { listAgents(): readonly { id: string; workspacePath: string }[] } | null = null;
+const storageSources = {
+  libraryFiles: () => new Set(Object.keys(libraryFolders.getSnapshot().placement)),
+  roots: {
+    database: database.path,
+    downloads: store.downloadsRoot,
+    caches: ["remote-attachments", "remote-shared-files", "remote-workspace-files"].map((name) => join(userData, name)),
+    logs: [
+      join(userData, "logs", "remote"),
+      join(userData, "logs", "update"),
+      join(userData, "logs", "providers"),
+      join(userData, "logs", "agents"),
+      join(userData, "logs", "main"),
+    ],
+    runtimes: null,
+    data: userData,
+  },
+  database: () => database.connection,
+  mailbox,
+  agents: () => extrasAgentSource?.listAgents() ?? [],
+};
+const storageUsage = new StorageUsageService(new StorageUsageScanner(storageSources as never), storageSources as never);
+const libraryFoldersService = new LibraryFoldersService({
+  store: libraryFolders,
+  storage: storageUsage,
+  agents: () => extrasAgentSource?.listAgents() ?? [],
+});
 
 // --- provider credentials (real store: the encrypted envelope, no keyring) --------------
 // Native (application-services.ts:1615): ProviderCredentialStore over the userData file
@@ -365,7 +453,18 @@ const agentService = new AgentService({
     { prefix: "openbot:", name: "the OpenBot Vault", vault: vault.logins },
   ]),
   vaultItems: vault.items,
+  // Issue #18 slice 1: the agent sidebar/library/dashboard tools read the same
+  // stores the team API serves (native application-services.ts:2534-2536).
+  sidebarLayout,
+  libraryFolders: libraryFoldersService.forAgents(),
+  dashboard: dashboardService.forAgents(),
 } as never);
+extrasAgentSource = agentService as never;
+// Native (application-services.ts:3033-3035): store changes notify the agent
+// service so connected clients refresh. Registered right after construction so
+// no change between boot and initialize() is lost.
+libraryFolders.onChanged(() => agentService.notifyLibraryFoldersChanged());
+dashboard.onChanged(() => agentService.notifyDashboardChanged(dashboard.cardCount()));
 
 // --- team identity (real store) --------------------------------------------------------
 const teamStore = new TeamStore(join(userData, "openbot-team-server-v2.json"), null);
@@ -389,6 +488,89 @@ if (!teamStore.configured) {
   );
 }
 
+// --- skills library, agent templates and imports (issue #18, slice 2) ------------------
+// Native (application-services.ts:3083-3104, :3355-3384): one SkillMarketplaceService
+// over the local library backs the template preview/install and both imports. The
+// headless host has every source that service needs without Electron: the real
+// CentralAuthManager answers requestAuthorized/downloadAuthorized/resolveApiUrl, the
+// local library is a plain directory under userData, GitHub skills go through the
+// global fetch, and the agent roster/runtime refresh come from the real AgentService.
+// Timezone: the native host passes its mutable server-timezone preference; the
+// headless host has no such preference store, so both import services keep their
+// constructor default (the device timezone via Intl) — honest, not invented.
+const skills = new SkillMarketplaceService(
+  centralAuth as never,
+  () => agentService.listAgents(),
+  (agentId) =>
+    agentService
+      .refreshAgentRuntime(agentId)
+      .pipe(Effect.ensuring(Effect.sync(() => agentService.notifySkillsChanged(agentId)))),
+  new LocalSkillLibrary(join(userData, "local-skills"), () => agentService.listAgents()),
+  githubSkillSource((url, init) => fetch(url, init)),
+);
+const importSkillAccess = {
+  library: () => skills.requireLocalLibrary(),
+  installLocal: (input: never) => skills.installLocal(input),
+};
+// Templates (native application-services.ts:3094-3104): auth and catalog are the
+// same manager outside the local-server-child variant, which the headless host is
+// not. preview() reads the workspace lock/folders through listTemplateSkills, so
+// the preview's skillsError is this front's to answer honestly: local skills list
+// from disk, catalog skills need the signed-in account, and either failure lands
+// in skillsError instead of failing the preview.
+const agentTemplates = new AgentTemplateService(
+  centralAuth as never,
+  agentService as never,
+  {
+    listTemplateSkills: (agentId: string) => skills.listTemplateSkills(agentId),
+    installVersion: (input: never) => skills.installVersion(input),
+    library: importSkillAccess.library,
+    installLocal: importSkillAccess.installLocal,
+  },
+  centralAuth as never,
+);
+// Who imported channels belong to (native HostService.channelActor,
+// host-service.ts:2126-2135): the signed-in owner's member id, or the signed-out
+// sentinel "local" (SIGNED_OUT_CHANNEL_MEMBER_ID) when nobody is signed in. The
+// headless host mirrors both branches from its real sources; the native
+// read-adoption side effect (#currentAgentReaderId adoptReads) is omitted —
+// legacy signed-out reads are not migrated here, only new imports are stamped.
+const importChannelActor = (): { id: string; name: string } => {
+  const state = centralAuth.getState();
+  if (state.status !== "signed_in") return { id: "local", name: "You" };
+  const ownerMemberId = teamStore.configured ? teamStore.getOwnerMemberId() : null;
+  return { id: ownerMemberId ?? `local-user:${state.user.id}`, name: state.user.name ?? "You" };
+};
+const agentImport = new AgentImportService(
+  agentService as never,
+  importSkillAccess as never,
+  importChannelActor,
+  undefined,
+  join(userData, "agent-import-uploads"),
+);
+// Hermes import (native application-services.ts:3365-3384): the same agents/skills
+// sources, links under userData, and the profile root resolved from the env/home
+// (hermesRoot() — no Electron involved), so it is wired like the agent import.
+const hermesImport = new HermesImportService(
+  {
+    listAgents: () => agentService.listAgents(),
+    agentLimit: () => agentService.agentLimit(),
+    createAgentProfile: (input: never) => agentService.createAgentProfile(input),
+    updateAgent: (input: never) => agentService.updateAgent(input),
+    deleteAgent: (agentId: string) => agentService.deleteAgent(agentId),
+    createRoutine: (input: never, options: never) => agentService.createRoutine(input, options),
+    listRoutines: (agentId: string) => agentService.listRoutines(agentId),
+    createMemory: (input: never) => agentService.createMemory(input),
+    listMemories: (agentId: string) => agentService.listMemories(agentId),
+    memoryLimit: () => agentService.memoryLimit(),
+    initializeMemorySelection: (agentId: string) => agentService.initializeMemorySelection(agentId),
+    listMcpServers: () => agentService.listMcpServers(),
+    saveMcpServer: (config: never) => agentService.saveMcpServer({ config }),
+  } as never,
+  importSkillAccess as never,
+  join(userData, "openbot-hermes-imports-v1.json"),
+);
+
 // --- team API (real server, loopback; port known after start) --------------------------
 let teamApiPort: number | null = null;
 const teamApi = new TeamApiServer({
@@ -408,6 +590,26 @@ const teamApi = new TeamApiServer({
   passwordManagers,
   onePasswordConnector,
   bitwardenConnector,
+  // Issue #18 slice 1: sidebar layout/pins, library folders and dashboard reach
+  // the app through these options (TeamApiOptions in team-api/dependencies.ts);
+  // without them the routes answer the honest unavailable/404 shapes.
+  sidebarLayout: sidebarLayout as never,
+  sidebarPins: sidebarPins as never,
+  libraryFolders: libraryFoldersService as never,
+  dashboard: dashboardService as never,
+  // Issue #18 slice 2: agent import (chunked uploads land in
+  // userData/agent-import-uploads) and the Hermes profile import. Templates ride
+  // the admin handle (TeamApiAdmin.agentTemplates): preview/publish/unpublish
+  // activate now; install-from-template stays gated on marketplaceAgents too
+  // (route-agent-install requires both), which is the skills/marketplace front
+  // (#12) — omitted here, honestly not announced until that front lands.
+  agentImport: agentImport as never,
+  hermesImport: {
+    read: () => hermesImport.stage(hermesRoot()),
+    apply: (input: never) => hermesImport.apply(input),
+    discard: (token: string) => hermesImport.discard(token),
+  } as never,
+  admin: { agentTemplates: agentTemplates as never } as never,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
@@ -550,6 +752,34 @@ void Effect.runPromise(tables.prewarm() as never).catch(() => undefined);
 void Effect.runPromise(agentService.initialize() as never)
   .then(async () => {
     console.log("agents=ready");
+    // Issue #18 slice 1 — reconcile (native application-services.ts:3032-3045):
+    // the layout drops seats of agents/chats that no longer exist, the folders
+    // and the dashboard drop cards/files of removed agents, and the refresher
+    // starts watching the dashboard store. The headless host has the same real
+    // sources after initialize(): service.sidebarChatIds(), service.listAgents()
+    // and mailbox.listStoredFiles() (the mailbox initializes inside the agent
+    // service, above). What has NO source here, and is therefore omitted: a
+    // live roster/file change feed re-running reconcileFiles/reconcileAgents —
+    // deletions already reach the stores through AgentService itself
+    // (removeAgent on delete), and file additions have no mailbox change event
+    // in the headless host, so placement of a brand-new file is reconciled on
+    // the next boot instead of hush-hush. Failures warn; they never block boot.
+    await Effect.runPromise(sidebarLayout.reconcileAgents(agentService.sidebarChatIds()) as never).catch((error) =>
+      console.warn("The sidebar layout did not reconcile its agents.", String(error)),
+    );
+    const livingAgentIds = new Set(agentService.listAgents().map((agent) => agent.id));
+    await Effect.runPromise(libraryFolders.reconcileAgents(livingAgentIds) as never).catch((error) =>
+      console.warn("The library folders did not reconcile their agents.", String(error)),
+    );
+    await Effect.runPromise(dashboard.reconcileAgents(livingAgentIds) as never).catch((error) =>
+      console.warn("The dashboard did not reconcile its agents.", String(error)),
+    );
+    dashboardRefresher.start();
+    await Effect.runPromise(
+      libraryFolders.reconcileFiles(
+        new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id)),
+      ) as never,
+    ).catch((error) => console.warn("The library folders did not reconcile their files.", String(error)));
     // Milestone 4: pin the first agent to a chosen model (the free tier by default in
     // the test harness); updateAgent is the same path the desktop picker uses.
     const model = process.env.OPENBOT_HEADLESS_MODEL;
@@ -598,6 +828,8 @@ async function shutdown(_signal: string): Promise<void> {
   await Effect.runPromise(passwordManagers.dispose() as never).catch(() => undefined);
   await Effect.runPromise(onePasswordConnector.dispose() as never).catch(() => undefined);
   await Effect.runPromise(bitwardenConnector.dispose() as never).catch(() => undefined);
+  await Effect.runPromise(dashboardRefresher.dispose() as never).catch(() => undefined);
+  await Effect.runPromise(storageUsage.dispose() as never).catch(() => undefined);
   (tables as unknown as { dispose(): void }).dispose();
   await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   await Effect.runPromise(serverMode.close() as never).catch(() => undefined);
