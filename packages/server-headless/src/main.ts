@@ -57,6 +57,39 @@ function newestOpencodeRuntime(): string | null {
 
 const OPENCODE_BIN = process.env.OPENBOT_OPENCODE_PATH ?? newestOpencodeRuntime();
 
+// Issue #23 (live voice, Option A): opt-in only. With OPENBOT_HEADLESS_LIVE_VOICE=1
+// (or "true") the codex provider leaves offProviders below, its binary resolves
+// here, and the team API announces live-voice-v1 with the real AgentService relay.
+// Off (the default) nothing changes: codex stays off and no liveVoice handle is
+// passed, so the capability stays unannounced and the route answers 400.
+const LIVE_VOICE_ENABLED = ["1", "true"].includes(
+  (process.env.OPENBOT_HEADLESS_LIVE_VOICE ?? "").trim().toLowerCase(),
+);
+
+// The codex binary the live-voice relay spawns. An explicit OPENBOT_CODEX_PATH
+// wins (the provider resolver also reads it as a system candidate); otherwise
+// the usual per-user install dirs, mirroring newestOpencodeRuntime above. No
+// binary found is not a boot failure: the relay answers its named
+// sign-in/missing-binary errors instead.
+function resolvedCodexExecutable(): string | null {
+  const configured = process.env.OPENBOT_CODEX_PATH?.trim();
+  if (configured) return configured;
+  const home = homedir();
+  const candidates = [
+    join(home, ".local", "bin", "codex"),
+    join(home, ".bun", "bin", "codex"),
+    join(home, ".npm-global", "bin", "codex"),
+    "/usr/local/bin/codex",
+    "/usr/bin/codex",
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const CODEX_BIN = LIVE_VOICE_ENABLED ? resolvedCodexExecutable() : null;
+
 try {
   mkdirSync(userData, { recursive: true });
   mkdirSync(socketDir, { mode: 0o700, recursive: true });
@@ -90,7 +123,12 @@ if (existsSync(socketPath)) {
 import { AGENT_PROVIDERS } from "@openbot/contracts/agent-providers";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { decodeRecord, requiredString } from "@openbot/contracts/ipc-decoding";
-import { defaultVoiceSettings } from "@openbot/contracts/ipc";
+import {
+  defaultVoiceSettings,
+  type CodexLiveVoice,
+  type VoiceLiveEvent,
+  type VoiceLiveStart,
+} from "@openbot/contracts/ipc";
 import { sourceText } from "@openbot/i18n/source";
 import { makeWASocket } from "@openbot/whatsapp/baileys";
 import { makeOpenBotSignalRepository } from "@openbot/whatsapp/signal-repository";
@@ -98,6 +136,7 @@ import { toMcpGatewayFailed } from "../../../src/backend/agent/mcp-gateway";
 import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-database-supervisor";
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
+import type { LiveVoiceOwner } from "../../../src/backend/agent/live-voice";
 import { AgentStore } from "../../../src/backend/agent-store";
 import { agentLaunchPath } from "../../../src/backend/cli";
 import { DashboardRefresher, dashboardCommandEnvironment } from "../../../src/backend/dashboard-refresher";
@@ -380,10 +419,12 @@ if (credentialLoadError) {
 // download listener is internal and works regardless). VoiceSpeechService (TTS) has
 // no team-API consumer either (no speech route/capability exists; the native consumer
 // is desktop IPC), so it is not instantiated; its fork adapter lives in
-// headless-voice-host.ts, proven by voice-check. liveVoice stays omitted: its relay
-// hard-requires the codex provider, which this host runs off. The user-configured
-// voice-server remote dictation (native transcribe wrapper's first branch) is likewise
-// unwired — there is no settings surface here to enable it.
+// headless-voice-host.ts, proven by voice-check. liveVoice is omitted unless
+// OPENBOT_HEADLESS_LIVE_VOICE=1 (issue #23, below): gated on, its relay runs
+// through the real AgentService over the codex provider it then enables. The
+// user-configured voice-server remote dictation (native transcribe wrapper's
+// first branch) is likewise unwired — there is no settings surface here to
+// enable it.
 const voicePreferences = new VoicePreferenceStore(join(userData, "voice-preference.json"), () =>
   defaultVoiceSettings(process.env.LC_ALL ?? process.env.LANG ?? "en-US"),
 );
@@ -620,8 +661,16 @@ const agentService = new AgentService({
     customProviders: () => [],
     mcpServers: () => [],
   } as never,
-  bundledExecutables: { opencode: OPENCODE_BIN },
-  offProviders: AGENT_PROVIDERS.filter((provider) => provider !== "opencode"),
+  bundledExecutables: {
+    opencode: OPENCODE_BIN,
+    // Issue #23: only when live voice is gated on (see LIVE_VOICE_ENABLED).
+    ...(LIVE_VOICE_ENABLED ? { codex: CODEX_BIN } : {}),
+  },
+  // Issue #23: gated on, codex leaves the off list so the live-voice relay can
+  // ensure it lazily; the preferred provider stays opencode either way.
+  offProviders: AGENT_PROVIDERS.filter(
+    (provider) => provider !== "opencode" && !(LIVE_VOICE_ENABLED && provider === "codex"),
+  ),
   tables: tables as never,
   hostMemory,
   hostTurnLimits: { turnLimit: () => turnLimit(), agentTaskLimit: () => 16 },
@@ -1085,6 +1134,25 @@ teamApi = new TeamApiServer({
   // and a headless host is one by construction.
   voiceTranscription: voiceTranscriptionForTeamApi(voice),
   pushNotifications,
+  // Issue #23 (live voice, Option A): only when OPENBOT_HEADLESS_LIVE_VOICE is
+  // on, mirroring the desktop wiring (application-services.ts). Present, the
+  // team API announces live-voice-v1 and POST /v1/live-voice/{start,stop} runs
+  // through the real AgentService relay; absent, the capability stays
+  // unannounced and the route answers 400 unsupported, exactly as today.
+  ...(LIVE_VOICE_ENABLED
+    ? {
+        liveVoice: {
+          startLiveVoice: (input: VoiceLiveStart, voice: CodexLiveVoice | null, owner: LiveVoiceOwner | null) =>
+            agentService.startLiveVoice(input, voice, owner),
+          stopLiveVoice: (sessionId: string, memberId: string | null) =>
+            agentService.stopLiveVoice(sessionId, memberId),
+          subscribe: (listener: (event: VoiceLiveEvent, memberId: string | null) => void) => {
+            agentService.on("liveVoice", listener);
+            return () => agentService.off("liveVoice", listener);
+          },
+        },
+      }
+    : {}),
   // Same skills instance top-level and under admin (native host-service passes both): the
   // top-level slot feeds installed skills into chat tags; admin.skills unlocks the
   // skills-admin / skill-library / github-skills routes. One merged admin object:

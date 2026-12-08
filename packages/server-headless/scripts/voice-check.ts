@@ -17,15 +17,29 @@
 //      transcription request with a nonexistent addon answer structured responses
 //      (speech:true / error:"runtime-unavailable"), and a speech-host request answers
 //      error:"runtime-unavailable" — none of them hangs
+//   6. live voice (issue #23): with no liveVoice handle (flag off) the
+//      live-voice-v1 capability is absent and POST /v1/live-voice/start answers
+//      the honest 400 unsupported; with the handle present (flag on, the real
+//      LiveVoice relay failing the way AgentService's does with no codex
+//      binary/sign-in) the capability is announced and start answers the named
+//      sign-in refusal (409) — never a 500, never a crash — over a real events
+//      socket declared with the live-voice-v1 capability
 //
 // Run: bun packages/server-headless/scripts/voice-check.ts
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultVoiceSettings } from "@openbot/contracts/ipc";
+import {
+  defaultVoiceSettings,
+  type CodexLiveVoice,
+  type VoiceLiveEvent,
+  type VoiceLiveStart,
+} from "@openbot/contracts/ipc";
 import { decodeTeamProtocolSupportExpanded } from "@openbot/contracts/team-protocol/current";
+import { sourceText } from "@openbot/i18n/source";
 import { Cause, Effect, Exit } from "effect";
+import { LiveVoice, type LiveVoiceOwner } from "../../../src/backend/agent/live-voice";
 import { HostVoiceModelService } from "../../../src/main/host-voice-model";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { TeamApiServer } from "../../../src/main/team-api-server";
@@ -266,6 +280,14 @@ try {
     `status=${compatibility.status} announced=${capabilities.filter((c) => String(c).includes("voice")).join(",")}`,
   );
 
+  // 6a (capability half). Flag off: this server carries no liveVoice handle, so
+  // live-voice-v1 must stay unannounced (see 6b for the flag-on half).
+  check(
+    "live voice capability absent with flag off",
+    !capabilities.includes("live-voice-v1"),
+    `announced=${capabilities.filter((c) => String(c).includes("live")).join(",")}`,
+  );
+
   const login = await fetch(`${base}/v1/auth/login`, {
     method: "POST",
     headers: HEADERS,
@@ -275,6 +297,19 @@ try {
   const token = typeof session.sessionToken === "string" ? session.sessionToken : "";
   check("owner login", login.status === 200 && token.length > 0, `status=${login.status}`);
   if (!token) throw new Error("login failed; route checks cannot run");
+
+  // 6a (route half). Flag off: start answers the honest 400 unsupported refusal.
+  const liveOff = await fetch(`${base}/v1/live-voice/start`, {
+    method: "POST",
+    headers: { ...HEADERS, "OpenBot-Capabilities": "live-voice-v1", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ agentId: fakeAgent.id, sdp: "v=0\r\n" }),
+  });
+  const liveOffBody = await liveOff.text();
+  check(
+    "live voice start without flag refuses honestly (400)",
+    liveOff.status === 400 && liveOffBody.includes(sourceText("error.team.liveVoiceUnsupported")),
+    `status=${liveOff.status} body=${liveOffBody.slice(0, 120)}`,
+  );
 
   // 2. default local model, no runtime addon in this tree -> honest 409, never 500
   const refused = await transcribe(base, token);
@@ -411,6 +446,147 @@ try {
     );
   } finally {
     speechHost.kill();
+  }
+
+  // 6b. Flag on (issue #23): a second server carrying the liveVoice handle the
+  // way main.ts wires it when OPENBOT_HEADLESS_LIVE_VOICE=1 — the REAL LiveVoice
+  // relay, here failing the way AgentService's relay does with no codex
+  // binary/sign-in (error.voice.live.signIn, a named user-start failure). The
+  // first server stops so the two never share the events socket space; the
+  // outer finally stops it again, which TeamApiServer.stop tolerates.
+  const liveVoiceListeners = new Set<(event: VoiceLiveEvent, memberId: string | null) => void>();
+  const relaylessLiveVoice = new LiveVoice({
+    agent: () => fakeAgent,
+    relay: () => Effect.fail({ cause: new Error(sourceText("error.voice.live.signIn")) }),
+    send: () => Effect.fail({ cause: new Error("live voice send is unreachable in this check") }),
+    reply: () => null,
+    turn: () => null,
+    busy: () => false,
+    answer: () => null,
+    summarize: () => Effect.fail({ cause: new Error("live voice summarize is unreachable in this check") }),
+    emit: (event: VoiceLiveEvent, memberId: string | null) => {
+      for (const listener of liveVoiceListeners) listener(event, memberId);
+    },
+    redact: (text: string) => text,
+    otherAccounts: () => false,
+  } as never);
+  const liveTeamApi = new TeamApiServer({
+    appVersion: "0.1-headless",
+    store: teamStore,
+    agents: agents as never,
+    // The events-socket close path dereferences browser unconditionally
+    // (releaseUserControlHeldBy); main.ts always passes its browser host.
+    browser: { releaseUserControlHeldBy: () => undefined },
+    liveVoice: {
+      startLiveVoice: (input: VoiceLiveStart, voice: CodexLiveVoice | null, owner: LiveVoiceOwner | null) =>
+        relaylessLiveVoice.start(input, voice, owner),
+      stopLiveVoice: (sessionId: string, memberId: string | null) => relaylessLiveVoice.stop(sessionId, memberId),
+      subscribe: (listener: (event: VoiceLiveEvent, memberId: string | null) => void) => {
+        liveVoiceListeners.add(listener);
+        return () => {
+          liveVoiceListeners.delete(listener);
+        };
+      },
+    },
+  } as never);
+  await Effect.runPromise(teamApi.stop() as never);
+  let liveSocket: WebSocket | null = null;
+  try {
+    const livePort = await Effect.runPromise(liveTeamApi.start());
+    const liveBase = `http://127.0.0.1:${livePort}`;
+
+    const liveCompatibility = await fetch(`${liveBase}/v1/compatibility`, {
+      headers: { ...HEADERS, "OpenBot-Capabilities": "live-voice-v1", "OpenBot-Protocol-Version": "10" },
+    });
+    const liveRawSupport = (await liveCompatibility.json().catch(() => null)) as Parameters<
+      typeof decodeTeamProtocolSupportExpanded
+    >[0];
+    const liveCapabilities = liveRawSupport ? decodeTeamProtocolSupportExpanded(liveRawSupport).capabilities : [];
+    check(
+      "live voice capability announced with flag on",
+      liveCompatibility.status === 200 && liveCapabilities.includes("live-voice-v1"),
+      `status=${liveCompatibility.status}`,
+    );
+
+    const liveLogin = await fetch(`${liveBase}/v1/auth/login`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ username: "owner", password: "password-1234" }),
+    });
+    const liveSession = (await liveLogin.json().catch(() => ({}))) as { sessionToken?: unknown };
+    const liveToken = typeof liveSession.sessionToken === "string" ? liveSession.sessionToken : "";
+    check(
+      "owner login (live voice server)",
+      liveLogin.status === 200 && liveToken.length > 0,
+      `status=${liveLogin.status}`,
+    );
+    if (!liveToken) throw new Error("live voice login failed; start check cannot run");
+
+    // The start route refuses a client with no live-voice events connection
+    // (409 disconnected) before it ever calls startLiveVoice, so declare the
+    // capability on a real events socket first, exactly like the app does.
+    const eventsSocket = new WebSocket(`ws://127.0.0.1:${livePort}/v1/events`, [
+      "openbot-team-v1",
+      `openbot-token.${liveToken}`,
+    ]);
+    liveSocket = eventsSocket;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("events socket did not open within 10 s")), 10_000);
+      eventsSocket.addEventListener("open", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      eventsSocket.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("events socket failed"));
+      });
+    });
+    eventsSocket.send(
+      JSON.stringify({ type: "agent-event-scope", includeConversations: true, capabilities: ["live-voice-v1"] }),
+    );
+
+    const liveHeaders = {
+      ...HEADERS,
+      "OpenBot-Capabilities": "live-voice-v1",
+      Authorization: `Bearer ${liveToken}`,
+    };
+    // Retry only past the registration race: while the scope declaration lands,
+    // a start that reaches the route early answers 409 disconnected; the named
+    // sign-in refusal is the settled answer and ends the loop.
+    let liveStart = { status: 0, text: "" };
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const response = await fetch(`${liveBase}/v1/live-voice/start`, {
+        method: "POST",
+        headers: liveHeaders,
+        body: JSON.stringify({ agentId: fakeAgent.id, sdp: "v=0\r\n" }),
+      });
+      liveStart = { status: response.status, text: await response.text() };
+      if (!liveStart.text.includes(sourceText("error.voice.live.disconnected"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    check(
+      "live voice start without codex refuses with the named sign-in error (409)",
+      liveStart.status === 409 &&
+        liveStart.text.includes(sourceText("error.voice.live.signIn")) &&
+        !liveStart.text.includes("stack"),
+      `status=${liveStart.status} body=${liveStart.text.slice(0, 160)}`,
+    );
+
+    const liveStop = await fetch(`${liveBase}/v1/live-voice/stop`, {
+      method: "POST",
+      headers: liveHeaders,
+      body: JSON.stringify({ sessionId: "voice-check-no-such-session" }),
+    });
+    const liveStopBody = await liveStop.text();
+    check(
+      "live voice stop answers (200)",
+      liveStop.status === 200,
+      `status=${liveStop.status} body=${liveStopBody.slice(0, 120)}`,
+    );
+  } finally {
+    liveSocket?.close();
+    await Effect.runPromise(liveTeamApi.stop() as never).catch(() => undefined);
+    await Effect.runPromise(relaylessLiveVoice.dispose()).catch(() => undefined);
   }
 } finally {
   await Effect.runPromise(voice.shutdown()).catch(() => undefined);
