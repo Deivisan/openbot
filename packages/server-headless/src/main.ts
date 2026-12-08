@@ -92,11 +92,20 @@ import { AgentDatabaseSupervisor } from "../../../src/backend/agent-data/agent-d
 import { AgentTables } from "../../../src/backend/agent-data/agent-tables";
 import { AgentService } from "../../../src/backend/agent-service";
 import { AgentStore } from "../../../src/backend/agent-store";
+import { agentLaunchPath } from "../../../src/backend/cli";
+import { DASHBOARD_FILE, DashboardStore } from "../../../src/backend/dashboard-store";
+import { DashboardRefresher, dashboardCommandEnvironment } from "../../../src/backend/dashboard-refresher";
+import { LIBRARY_FOLDERS_FILE, LibraryFoldersStore } from "../../../src/backend/library-folders-store";
 import { MailboxStore } from "../../../src/backend/mailbox-store";
 import { OpenBotDatabase } from "../../../src/backend/openbot-database";
+import { SidebarLayoutStore } from "../../../src/backend/sidebar-layout-store";
+import { StorageUsageScanner, StorageUsageService } from "../../../src/backend/storage-usage";
 // --- real repository modules (loaded through the electron cache shim) -------------
 import { centralAuthApiUrl, createCentralAuthManager } from "../../../src/main/account-service-access";
+import { DashboardService } from "../../../src/main/dashboard-service";
+import { LibraryFoldersService } from "../../../src/main/library-folders-service";
 import { ProviderCredentialStore } from "../../../src/main/provider-credential-store";
+import { SidebarPinStore } from "../../../src/main/sidebar-pin-store";
 import { createSecretStorage, SECRET_STORAGE_KEY_FILE } from "../../../src/main/secret-storage-cipher";
 import { ServerMode } from "../../../src/main/server-mode";
 import { TeamApiServer } from "../../../src/main/team-api-server";
@@ -160,6 +169,78 @@ await Effect.runPromise(store.initialize() as never).catch((error) => {
 });
 const mailbox = new MailboxStore(userData, store.sharedRoot, database);
 
+// --- sidebar layout, library folders, dashboard and pins (issue #18, slice 1) --------
+// Native (application-services.ts:1506-1520, :1705, :1794): the stores live on the
+// userData directory and initialize before the agent service; the services wrap the
+// stores for the team API and for the agent tools. The headless host mirrors that on
+// its own userData. A store that fails to load must not take the host down: warn and
+// serve the empty snapshot instead (the native boot aborts, a headless host cannot).
+// File names mirror the native constants (SIDEBAR_LAYOUT_FILE/SIDEBAR_PINS_FILE are
+// module-private in application-services.ts; the other two are exported by their stores).
+const SIDEBAR_LAYOUT_FILE = "openbot-sidebar-layout-v1.json";
+const SIDEBAR_PINS_FILE = "openbot-sidebar-pins-v1.json";
+const sidebarLayout = new SidebarLayoutStore(join(userData, SIDEBAR_LAYOUT_FILE));
+await Effect.runPromise(sidebarLayout.initialize() as never).catch((error) =>
+  console.warn("The sidebar layout did not initialize; serving the empty layout.", String(error)),
+);
+const libraryFolders = new LibraryFoldersStore(join(userData, LIBRARY_FOLDERS_FILE));
+await Effect.runPromise(libraryFolders.initialize() as never).catch((error) =>
+  console.warn("The library folders did not initialize; serving empty folders.", String(error)),
+);
+const dashboard = new DashboardStore(join(userData, DASHBOARD_FILE));
+await Effect.runPromise(
+  // DashboardStore.initialize is an Effect.gen method: run it like the other stores.
+  dashboard.initialize() as never,
+).catch((error) => console.warn("The dashboard did not initialize; serving no cards.", String(error)));
+const sidebarPins = new SidebarPinStore(join(userData, SIDEBAR_PINS_FILE));
+await Effect.runPromise(sidebarPins.load() as never).catch((error) =>
+  console.warn("The sidebar pins did not load; serving no pins.", String(error)),
+);
+// The refresher runs the cards' shell commands with the agent's launch PATH, exactly
+// like the native context (application-services.ts:1512-1519): the workspace comes
+// from the roster store, which the headless host owns outright.
+const dashboardRefresher = new DashboardRefresher({
+  store: dashboard,
+  context: (agentId) =>
+    agentLaunchPath().pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.map((path) => ({ cwd: store.get(agentId)?.workspacePath, env: dashboardCommandEnvironment(path) })),
+    ),
+} as never);
+const dashboardService = new DashboardService({ store: dashboard, refresher: dashboardRefresher });
+// LibraryFoldersService looks files up through the storage usage service (native
+// application-services.ts:2345-2389). The headless host builds it over its real
+// sources: the shared database, the mailbox and the roster. channelFiles is left
+// unset on purpose: the headless host has no channel store wired into storage yet,
+// and the library lookup only scans the host scope, which never reads it.
+let extrasAgentSource: { listAgents(): readonly { id: string; workspacePath: string }[] } | null = null;
+const storageSources = {
+  libraryFiles: () => new Set(Object.keys(libraryFolders.getSnapshot().placement)),
+  roots: {
+    database: database.path,
+    downloads: store.downloadsRoot,
+    caches: ["remote-attachments", "remote-shared-files", "remote-workspace-files"].map((name) => join(userData, name)),
+    logs: [
+      join(userData, "logs", "remote"),
+      join(userData, "logs", "update"),
+      join(userData, "logs", "providers"),
+      join(userData, "logs", "agents"),
+      join(userData, "logs", "main"),
+    ],
+    runtimes: null,
+    data: userData,
+  },
+  database: () => database.connection,
+  mailbox,
+  agents: () => extrasAgentSource?.listAgents() ?? [],
+};
+const storageUsage = new StorageUsageService(new StorageUsageScanner(storageSources as never), storageSources as never);
+const libraryFoldersService = new LibraryFoldersService({
+  store: libraryFolders,
+  storage: storageUsage,
+  agents: () => extrasAgentSource?.listAgents() ?? [],
+});
+
 // --- provider credentials (real store: the encrypted envelope, no keyring) --------------
 // Native (application-services.ts:1615): ProviderCredentialStore over the userData file
 // with the secret-storage cipher. The cipher's Linux path is the obk1 file-key (pure
@@ -220,7 +301,18 @@ const agentService = new AgentService({
   tables: tables as never,
   hostMemory,
   hostTurnLimits: { turnLimit: () => turnLimit(), agentTaskLimit: () => 16 },
+  // Issue #18 slice 1: the agent sidebar/library/dashboard tools read the same
+  // stores the team API serves (native application-services.ts:2534-2536).
+  sidebarLayout,
+  libraryFolders: libraryFoldersService.forAgents(),
+  dashboard: dashboardService.forAgents(),
 } as never);
+extrasAgentSource = agentService as never;
+// Native (application-services.ts:3033-3035): store changes notify the agent
+// service so connected clients refresh. Registered right after construction so
+// no change between boot and initialize() is lost.
+libraryFolders.onChanged(() => agentService.notifyLibraryFoldersChanged());
+dashboard.onChanged(() => agentService.notifyDashboardChanged(dashboard.cardCount()));
 
 // --- team identity (real store) --------------------------------------------------------
 const teamStore = new TeamStore(join(userData, "openbot-team-server-v2.json"), null);
@@ -255,6 +347,13 @@ const teamApi = new TeamApiServer({
   // The routine-check-scripts routes only need list/get (routine-check-scripts-v1);
   // AgentService already owns the store, so the headless host gets the capability free.
   routineRunPlaces: agentService.routineRecords as never,
+  // Issue #18 slice 1: sidebar layout/pins, library folders and dashboard reach
+  // the app through these options (TeamApiOptions in team-api/dependencies.ts);
+  // without them the routes answer the honest unavailable/404 shapes.
+  sidebarLayout: sidebarLayout as never,
+  sidebarPins: sidebarPins as never,
+  libraryFolders: libraryFoldersService as never,
+  dashboard: dashboardService as never,
 } as never);
 
 // --- remote publish (real gateway + peer over the Bun WebRTC bridge) ------------------
@@ -397,6 +496,34 @@ void Effect.runPromise(tables.prewarm() as never).catch(() => undefined);
 void Effect.runPromise(agentService.initialize() as never)
   .then(async () => {
     console.log("agents=ready");
+    // Issue #18 slice 1 — reconcile (native application-services.ts:3032-3045):
+    // the layout drops seats of agents/chats that no longer exist, the folders
+    // and the dashboard drop cards/files of removed agents, and the refresher
+    // starts watching the dashboard store. The headless host has the same real
+    // sources after initialize(): service.sidebarChatIds(), service.listAgents()
+    // and mailbox.listStoredFiles() (the mailbox initializes inside the agent
+    // service, above). What has NO source here, and is therefore omitted: a
+    // live roster/file change feed re-running reconcileFiles/reconcileAgents —
+    // deletions already reach the stores through AgentService itself
+    // (removeAgent on delete), and file additions have no mailbox change event
+    // in the headless host, so placement of a brand-new file is reconciled on
+    // the next boot instead of hush-hush. Failures warn; they never block boot.
+    await Effect.runPromise(sidebarLayout.reconcileAgents(agentService.sidebarChatIds()) as never).catch((error) =>
+      console.warn("The sidebar layout did not reconcile its agents.", String(error)),
+    );
+    const livingAgentIds = new Set(agentService.listAgents().map((agent) => agent.id));
+    await Effect.runPromise(libraryFolders.reconcileAgents(livingAgentIds) as never).catch((error) =>
+      console.warn("The library folders did not reconcile their agents.", String(error)),
+    );
+    await Effect.runPromise(dashboard.reconcileAgents(livingAgentIds) as never).catch((error) =>
+      console.warn("The dashboard did not reconcile its agents.", String(error)),
+    );
+    dashboardRefresher.start();
+    await Effect.runPromise(
+      libraryFolders.reconcileFiles(
+        new Set(mailbox.listStoredFiles().map((stored) => stored.attachment.id)),
+      ) as never,
+    ).catch((error) => console.warn("The library folders did not reconcile their files.", String(error)));
     // Milestone 4: pin the first agent to a chosen model (the free tier by default in
     // the test harness); updateAgent is the same path the desktop picker uses.
     const model = process.env.OPENBOT_HEADLESS_MODEL;
@@ -440,6 +567,8 @@ async function shutdown(_signal: string): Promise<void> {
   const fail = setTimeout(() => process.exit(0), 5_000);
   fail.unref();
   await remoteHost.stop().catch(() => undefined);
+  await Effect.runPromise(dashboardRefresher.dispose() as never).catch(() => undefined);
+  await Effect.runPromise(storageUsage.dispose() as never).catch(() => undefined);
   (tables as unknown as { dispose(): void }).dispose();
   await Effect.runPromise(teamApi.stop() as never).catch(() => undefined);
   await Effect.runPromise(serverMode.close() as never).catch(() => undefined);
