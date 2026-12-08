@@ -42,6 +42,9 @@ const SIGNAL_RECONNECT_MIN_MS = 1_000;
 const SIGNAL_RECONNECT_MAX_MS = 30_000;
 const TERMINAL_SIGNAL_CODES = new Set(["session_revoked", "authentication_required", "permission_denied"]);
 const TERMINAL_CLOSE_CODES = new Set([4000]);
+const DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES = 1024 * 1024;
+const SEND_DRAIN_TIMEOUT_MS = 60_000;
+const SEND_DRAIN_POLL_MS = 50;
 
 export interface HeadlessIncomingConnection {
   hostId: string;
@@ -299,8 +302,35 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       console.log(
         `[bridge] send ${channel} frames=${frames.length} kind=${frames.map((f) => (typeof f === "string" ? "t" : "b")).join("")}`,
       );
-    for (const frame of frames) target.send(frame);
+    for (const frame of frames) {
+      yield* Effect.promise(() => this.#waitForDrain(target));
+      target.send(frame);
+    }
   }).bind(this);
+
+  #waitForDrain(channel: RTCDataChannel): Promise<void> {
+    if (channel.bufferedAmount <= DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + SEND_DRAIN_TIMEOUT_MS;
+      const check = (): void => {
+        if (channel.readyState !== "open") {
+          reject(new Error("The WebRTC channel closed while waiting for it to drain."));
+          return;
+        }
+        if (channel.bufferedAmount <= DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES) {
+          resolve();
+          return;
+        }
+        if (Date.now() >= deadline) {
+          reject(new Error("The WebRTC channel did not drain within 60 s."));
+          return;
+        }
+        const timer = setTimeout(check, SEND_DRAIN_POLL_MS);
+        timer.unref?.();
+      };
+      check();
+    });
+  }
 
   #channel(peerId: string, kind: TeamWebRtcChannel): RTCDataChannel | null {
     for (const host of this.#hosts.values()) {
@@ -701,7 +731,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       return;
     }
     channel.binaryType = "arraybuffer";
-    channel.bufferedAmountLowThreshold = 1024 * 1024;
+    channel.bufferedAmountLowThreshold = DATA_CHANNEL_BUFFERED_AMOUNT_LOW_BYTES;
     state.channels.set(kind, channel);
     const decoder = new TeamWebRtcPayloadDecoder();
     state.decoders.set(kind, decoder);
