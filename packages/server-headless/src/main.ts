@@ -338,7 +338,7 @@ await Effect.runPromise(serverMode.listen() as never).catch((error) => {
 console.log(`openbot-headless 0.0.4-headless`);
 console.log(`api=${centralAuthApiUrl()}`);
 console.log(`control socket: ${socketPath}`);
-teamApiPort = await Effect.runPromise(teamApi.start() as never).catch((error) => {
+teamApiPort = await Effect.runPromise(teamApi.start()).catch((error) => {
   console.warn("The team API did not start.", String(error));
   return null;
 });
@@ -435,7 +435,7 @@ void Effect.runPromise(agentService.initialize() as never)
     ),
   );
 
-async function shutdown(signal: string): Promise<void> {
+async function shutdown(_signal: string): Promise<void> {
   publishStopped = true;
   const fail = setTimeout(() => process.exit(0), 5_000);
   fail.unref();

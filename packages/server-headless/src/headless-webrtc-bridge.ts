@@ -104,10 +104,6 @@ interface HostState {
   } | null;
 }
 
-function channelLabel(kind: TeamWebRtcChannel): string {
-  return kind === "desktop" ? DESKTOP_CHANNEL_LABEL : TEAM_PROTOCOL_V2_CHANNELS[kind];
-}
-
 function channelKind(label: string): TeamWebRtcChannel | null {
   if (label === TEAM_PROTOCOL_V2_CHANNELS.rpc) return "rpc";
   if (label === TEAM_PROTOCOL_V2_CHANNELS.events) return "events";
@@ -318,7 +314,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       );
     for (const frame of frames) {
       yield* Effect.promise(() => this.#waitForDrain(target));
-      target.send(frame);
+      target.send(typeof frame === "string" ? frame : Buffer.from(frame));
     }
   }).bind(this);
 
@@ -399,7 +395,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         refusal = errorText(error);
         if (process.env.DEBUG_SIGNAL)
           log(`[signal!] ${message.type} threw: ${errorText(error)}\n${error instanceof Error ? error.stack : ""}`);
-        const target = "connectionId" in message ? this.#connectionFor(host, message.connectionId) : null;
+        const target = "connectionId" in message ? this.#connectionFor(host, message.connectionId ?? null) : null;
         if (target) this.#failPeer(host, target, errorText(error));
         else this.#failSignal(host, "protocol_error", errorText(error));
       });
@@ -528,7 +524,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
           for (const connection of host.connections.values()) {
             try {
               if (connection.connection) {
-                connection.connection.setConfiguration({ iceServers: this.#iceConfiguration(host) });
+                connection.connection.setConfiguration(this.#iceConfiguration(host));
                 await this.#flushCandidates(connection);
               }
             } catch (error) {
@@ -542,7 +538,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
         }
         const connection = host.connections.get(message.connectionId);
         if (connection?.connection) {
-          connection.connection.setConfiguration({ iceServers: this.#iceConfiguration(host) });
+          connection.connection.setConfiguration(this.#iceConfiguration(host));
           await this.#flushCandidates(connection);
         }
         return;
@@ -748,10 +744,8 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
 
   #createConnection(host: HostState, state: Connection): RTCPeerConnection {
     const connection = new RTCPeerConnection(this.#iceConfiguration(host) as never);
-    connection.onicecandidate = (event: {
-      candidate: { candidate?: string; sdpMid?: string | null; sdpMLineIndex?: number | null } | null;
-    }) => {
-      const candidate = event?.candidate;
+    connection.onicecandidate = (event) => {
+      const candidate = event.candidate;
       if (!candidate?.candidate) return;
       if (!state.answerSent) {
         // The peer cannot take a candidate before it applied the answer: Chromium throws
@@ -782,7 +776,7 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
     connection.oniceconnectionstatechange = () => {
       if (process.env.DEBUG_SIGNAL) log(`[ice-state] ${state.connectionId} -> ${connection.iceConnectionState}`);
     };
-    connection.onicecandidateerror = (event: { errorText?: string; url?: string; address?: string; port?: number }) => {
+    connection.onicecandidateerror = (event) => {
       if (process.env.DEBUG_SIGNAL)
         console.log(`[ice-error] ${state.connectionId} ${event.url ?? ""} ${event.address ?? ""}:${event.port ?? ""} ${event.errorText ?? ""}`);
     };
@@ -864,8 +858,9 @@ export class HeadlessTeamWebRtcBridge extends EventEmitter {
       if (state.closed) return;
       if (CHANNEL_KINDS.every((name) => state.channels.get(name)?.readyState === "open")) this.#reportConnected(state);
     };
-    channel.onmessage = (event: { data: string | ArrayBuffer | Uint8Array }) => {
+    channel.onmessage = (event) => {
       if (state.closed || state.channels.get(kind) !== channel) return;
+      if (event.data instanceof Blob) return;
       try {
         const payload = normalizePayload(event.data);
         const data = decoder.push(payload);
