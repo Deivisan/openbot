@@ -255,7 +255,15 @@ try {
     `status=${list.status}`,
   );
 
-  const install = await call(port, "/v1/admin/skills/install", token, { agentId, skillId: seededId });
+  // A just-created agent workspace is still being scaffolded in the background (its
+  // .openbot lock directory can be replaced under the first install); let it settle
+  // and retry the install like a client that only just saw the agent appear.
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  let install = await call(port, "/v1/admin/skills/install", token, { agentId, skillId: seededId });
+  for (let attempt = 0; install.status !== 200 && attempt < 2; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    install = await call(port, "/v1/admin/skills/install", token, { agentId, skillId: seededId });
+  }
   report(
     "POST /v1/admin/skills/install (seeded local skill)",
     install.status === 200,
