@@ -336,7 +336,8 @@ try {
     );
   }
 } catch (error) {
-  report("boot skills over loopback HTTP", false, String(error).slice(0, 200));
+  console.log(`--- server output tail ---\n${output.slice(-4000)}\n--- end server output ---`);
+  report("boot skills over loopback HTTP", false, String(error).slice(0, 4000));
 } finally {
   child.kill("SIGTERM");
   if (child.exitCode === null) await new Promise((resolve) => child.on("exit", resolve));
