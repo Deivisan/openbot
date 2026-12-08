@@ -256,7 +256,11 @@ try {
   );
 
   const install = await call(port, "/v1/admin/skills/install", token, { agentId, skillId: seededId });
-  report("POST /v1/admin/skills/install (seeded local skill)", install.status === 200, `status=${install.status}`);
+  report(
+    "POST /v1/admin/skills/install (seeded local skill)",
+    install.status === 200,
+    `status=${install.status} body=${JSON.stringify(install.json).slice(0, 300)}`,
+  );
 
   const off = await call(port, "/v1/admin/skills/set-enabled", token, { agentId, skillId: seededId, enabled: false });
   report(
@@ -296,9 +300,11 @@ try {
   await call(port, "/v1/admin/host/skill-learning/update", token, { mode: "automatic" });
 
   if (workspacePath) {
+    const managedPath = join(workspacePath, ".agents", "skills", "openbot-data", "SKILL.md");
     report(
       "managed skills synced at agent creation",
-      existsSync(join(workspacePath, ".agents", "skills", "openbot-data", "SKILL.md")),
+      existsSync(managedPath),
+      `workspace=${workspacePath} managed=${managedPath}`,
     );
   }
 } catch (error) {
