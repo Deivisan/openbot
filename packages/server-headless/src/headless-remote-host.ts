@@ -73,6 +73,10 @@ export interface HeadlessRemoteHostOptions {
   account: HeadlessRemoteHostAccount;
   /** The live team API port; the peer proxies every RPC frame to it. */
   localApiPort: () => number | null;
+  /** A peer path changed: `lost` when the phone went away, false on reconnect. */
+  onPathChanged?: (sessionId: string, lost: boolean) => void;
+  /** A peer session closed for good; registrations for it should be dropped. */
+  onCloseSession?: (sessionId: string) => void;
 }
 
 const HOST_SIGNAL_RECONNECT_NOTE = "The Signal socket is reconnecting.";
@@ -137,9 +141,14 @@ export class HeadlessRemoteHost {
         if (lost) this.#set({ signalReady: false, message: HOST_SIGNAL_RECONNECT_NOTE });
         else this.#set({ signalReady: true, phase: "online", message: "the phone can reach this host" });
       },
-      pathChanged: () => undefined,
+      pathChanged: (sessionId: string, lost: boolean) => {
+        options.onPathChanged?.(sessionId, lost);
+      },
       memberConnected: () => undefined,
-      closeSession: () => Effect.void,
+      closeSession: (sessionId: string) => {
+        options.onCloseSession?.(sessionId);
+        return Effect.void;
+      },
     });
 
     this.#bridge.on("signalReady", () => {
