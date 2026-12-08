@@ -20,6 +20,13 @@
 //               through the file-key cipher and a second instance reloads it.
 //  12 TABLES    the REAL shared-table stack (supervisor + the repository's database host
 //               entry as a Bun child, stdio protocol) answers create/insert/select.
+//  13 SKILLS    hermetic skills check (scripts/skills-check.ts) passes as a Bun child.
+//  14 PUSH      hermetic push check (scripts/push-check.ts) passes (~75 s: real 10 s + 60 s
+//               resends; the gate timeout below is a generous 300 s).
+//  15 VAULT     hermetic vault/password-manager check (scripts/vault-check.ts) passes.
+//  16 EXTRAS    hermetic extras check (scripts/extras-check.ts) passes.
+//  17 CONNECTORS hermetic connectors check (scripts/connectors-check.ts) passes.
+//  18 VOICE     hermetic voice-transcription check (scripts/voice-check.ts) passes.
 
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -87,6 +94,13 @@ const modules = [
   "secret-storage-cipher",
   "team-store",
   "automation-server",
+  // wave2 entry points the hermetic checks import in-process (push-check =>
+  // PushNotificationService, voice-check => VoiceTranscriptionService); named here so
+  // LOAD covers them directly. Vault/connectors/extras/skills boot main.ts as children
+  // (gates 5, 15-17 and the VAULT/EXTRAS/CONNECTORS/SKILLS hermetic gates), so their
+  // services load through the BOOT child instead.
+  "push-notifications",
+  "voice-transcription-service",
 ];
 const loaded: string[] = [];
 for (const name of modules) {
@@ -317,17 +331,86 @@ await systemOverhead("boot", async () => {
 });
 
 // --- gate 10: adaptation count (informational) --------------------------------------------
+// Adapters are derived dynamically, not a magic number: every headless-*.ts in src (the
+// Bun/Electron-replacement hosts) plus electron-stub.cjs. Wave2 added headless-voice-host.ts
+// (adapter #6, 2026-12-08): deriving keeps the count honest as adapters come and go. The
+// rest (main.ts, cli.ts) are the entrypoints. Informational only — never blocks.
 await systemOverhead("count", async () => {
   const { readdirSync } = await import("node:fs");
   const ours = readdirSync(SRC).filter((f) => f.endsWith(".ts") || f.endsWith(".cjs"));
-  const adapters = ours.filter((f) => /stub|adapter|host-adapter/.test(f));
+  const adapters = ours.filter((f) => /^headless-.*\.ts$/.test(f) || f === "electron-stub.cjs");
+  const entrypoints = ours.filter((f) => !adapters.includes(f));
   report(
     "10 COUNT",
     "native modules reused vs adapters",
     true,
-    `${modules.length} native modules reused, ${ours.length} files in src (${adapters.length} adapters: ${adapters.join(", ")})`,
+    `${modules.length} native modules reused, ${ours.length} files in src (${adapters.length} adapters: ${adapters.join(", ")}; ${entrypoints.length} entrypoints: ${entrypoints.join(", ")})`,
   );
 });
+
+// --- gates 13-18: hermetic wave2 checks as Bun children -------------------------------------
+// Each hermetic check script is spawned as `bun <script>` from the fork root (the same
+// pattern gates 5-9 use to boot main.ts), with the gate's own scratch env removed so the
+// check uses its own userData (gates 3/4 set OPENBOT_HEADLESS_* on process.env in-process).
+// A gate passes iff the child exits 0; on failure the detail carries the child's output
+// tail (last non-empty lines). Timeouts exceed each script's own internal deadlines:
+//   SKILLS      300 s — boot-host check class (boots main.ts, waits for agent init).
+//   PUSH        300 s — the script idles ~75 s by construction: its failure path waits out
+//               the REAL push resend delays (10 s + 60 s) before logging. Generous on purpose.
+//   VAULT       120 s — internal boot wait is 15 s; the rest is routes + a restart round-trip.
+//   EXTRAS      300 s — internal waits alone reach 30 s (boot) + 120 s (model pin).
+//   CONNECTORS  120 s — internal boot wait is 30 s; every route call aborts at 10 s.
+//   VOICE       240 s — the script's own watchdog fires at 180 s; the gate must outlive it
+//               so the script's FAIL line (not a bare SIGKILL) is what gets reported.
+async function runHermeticCheck(gate: string, name: string, script: string, timeoutMs: number): Promise<void> {
+  const path = join(ROOT, "packages", "server-headless", "scripts", script);
+  if (!existsSync(path)) {
+    report(gate, name, false, `${script} missing from this tree`);
+    return;
+  }
+  const env = { ...process.env };
+  delete env.OPENBOT_HEADLESS_USER_DATA;
+  delete env.OPENBOT_HEADLESS_CONTROL_DIR;
+  const child = spawn(BUN, [path], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  const onData = (chunk: Buffer) => {
+    output += chunk;
+    if (output.length > 200_000) output = output.slice(-200_000);
+  };
+  child.stdout.on("data", onData);
+  child.stderr.on("data", onData);
+  const started = Date.now();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeoutMs);
+  const code = await new Promise<number>((resolve) => {
+    child.on("error", () => resolve(-1));
+    child.on("exit", (exitCode) => resolve(exitCode ?? -1));
+  });
+  clearTimeout(timer);
+  const elapsedSec = ((Date.now() - started) / 1000).toFixed(1);
+  if (code === 0) {
+    report(gate, name, true, `${elapsedSec} s`);
+    return;
+  }
+  const tail = output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-3)
+    .join(" | ")
+    .slice(0, 400);
+  report(gate, name, false, `${timedOut ? `timeout after ${elapsedSec} s` : `exit=${code} after ${elapsedSec} s`}${tail ? `: ${tail}` : ""}`);
+}
+
+await runHermeticCheck("13 SKILLS", "hermetic skills check passes", "skills-check.ts", 300_000);
+await runHermeticCheck("14 PUSH", "hermetic push check passes", "push-check.ts", 300_000);
+await runHermeticCheck("15 VAULT", "hermetic vault check passes", "vault-check.ts", 120_000);
+await runHermeticCheck("16 EXTRAS", "hermetic extras check passes", "extras-check.ts", 300_000);
+await runHermeticCheck("17 CONNECTORS", "hermetic connectors check passes", "connectors-check.ts", 120_000);
+await runHermeticCheck("18 VOICE", "hermetic voice check passes", "voice-check.ts", 240_000);
 
 const failed = results.filter((r) => !r.pass);
 console.log(failed.length === 0 ? "\nALL GATES PASS" : `\n${failed.length} GATE(S) FAILED`);
