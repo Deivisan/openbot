@@ -988,7 +988,7 @@ export class BrowserCdpEngine {
     contents.on("dom-ready", () => {
       if (this.#committedDocument === this.#documentGeneration) this.#readyDocument = this.#documentGeneration;
     });
-    contents.once("close", () => {
+    (contents as NodeJS.EventEmitter).once("close", () => {
       this.#closing = true;
     });
     const internalEvents: NodeJS.EventEmitter = contents;

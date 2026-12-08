@@ -3924,8 +3924,9 @@ export class BrowserHost {
   }
 
   #createView(popupOptions: BrowserWindowConstructorOptions | undefined, tabSession: Session): WebContentsView {
+    const openerContents = (popupOptions as { webContents?: WebContents } | undefined)?.webContents;
     const view = new WebContentsView({
-      ...(popupOptions?.webContents ? { webContents: popupOptions.webContents } : {}),
+      ...(openerContents ? { webContents: openerContents } : {}),
       webPreferences: {
         ...popupOptions?.webPreferences,
 
@@ -4200,7 +4201,7 @@ export class BrowserHost {
     contents.on("did-redirect-navigation", (details) => {
       if (details.isMainFrame) tab.mainFrameRequestUrl = withoutFragment(details.url);
     });
-    contents.on("close", () => {
+    (contents as NodeJS.EventEmitter).on("close", () => {
       if (tab.contents !== contents) return;
       if (!tab.closing && !this.#destroying && this.#tabs.get(tab.id) === tab) this.#notePageClosedTab(tab);
       tab.closing = true;
@@ -4476,6 +4477,7 @@ export class BrowserHost {
         },
         createWindow: (options) => {
           if (popup) return popup.contents;
+          const openerContents = (options as { webContents?: WebContents }).webContents;
           popup = this.#createTab(
             randomUUID(),
             url,
@@ -4487,7 +4489,7 @@ export class BrowserHost {
             tab.tabSession,
           );
           if (tab.sharedThreadIds?.size) popup.sharedThreadIds = new Set(tab.sharedThreadIds);
-          if (options.webContents?.opener) {
+          if (openerContents?.opener) {
             popup.openerTabId = tab.id;
             popup.hasSharedBrowsingContext = true;
             tab.hasSharedBrowsingContext = true;
@@ -4506,7 +4508,7 @@ export class BrowserHost {
           ).catch((error) => {
             logger.warn("Unable to apply popup environment", { error: toLogValue(error) });
           });
-          if (!options.webContents) {
+          if (!openerContents) {
             void created.contents
               .loadURL(url, {
                 httpReferrer: referrer,
