@@ -130,7 +130,7 @@ log(`publish=online register=${registerCalls} ticket=1 hello=host ready=${readyM
 
 // --- reconnect: drop the socket and wait for another hello -----------------------------
 if (!socketClose) throw new Error("the Signal socket was not tracked");
-const closeSocket = socketClose;
+const closeSocket: () => void = socketClose;
 const before = hellos.length;
 closeSocket();
 const reconnectStart = Date.now();
