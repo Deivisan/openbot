@@ -1,6 +1,15 @@
 import { AGENT_MEMORY_CONTEXT_BUDGET_BYTES, essentialMemoryBytes } from "@openbot/contracts/agent-memory-context";
 import { agentProviderDescriptor } from "@openbot/contracts/agent-providers";
 import { feedbackSentIssue, feedbackWithdrawnItemType } from "@openbot/contracts/feedback";
+import {
+  GOOGLE_APPS_CALLS_PER_CREDIT,
+  GOOGLE_APPS_DEFAULT_LIMIT,
+  GOOGLE_APPS_FREE_CALLS,
+  type GoogleAppsUsage,
+  googleAppsMonth,
+  googleAppsMonthEnd,
+  parseGoogleAppsLimitUpdate,
+} from "@openbot/contracts/google-apps-usage";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import type {
   AcpRegistryEntry,
@@ -12,6 +21,8 @@ import type {
   McpSignInApp,
   McpSignInAppState,
   ServerNotificationLevel,
+  WorkflowBuilderRuntime,
+  WorkflowBuilderSession,
 } from "@openbot/contracts/ipc";
 import {
   type AccountUsage,
@@ -213,6 +224,7 @@ import {
   type UpdatePreference,
   type UpdateQueuedMessageInput,
   type UpdateStatus,
+  WORKFLOW_BUILDER_AGENT_ID,
   type WorkspaceDirectory,
   withAgentVoiceChange,
 } from "@openbot/contracts/ipc";
@@ -269,6 +281,7 @@ import { createMockEvents } from "./mock-events";
 import { createMockGitHubConnector } from "./mock-github-connector";
 import { createMockHostAgentLimit } from "./mock-host-agent-limit";
 import { createMockHostPersonality } from "./mock-host-personality";
+import { createMockHostSharedInstructions } from "./mock-host-shared-instructions";
 import { createMockHostSignalHome } from "./mock-host-signal-home";
 import { createMockHostTimezone } from "./mock-host-timezone";
 import { createMockHostTurnLimits } from "./mock-host-turn-limits";
@@ -336,6 +349,27 @@ export interface MockOpenBotOptions
   storyForeignAgent?: boolean;
   channels?: MockChannelSeed[];
   sidebarLayout?: SidebarLayoutSnapshot;
+  googleAppsUsage?: GoogleAppsUsage;
+}
+
+export function previewGoogleAppsUsage(changes: Partial<GoogleAppsUsage> = {}): GoogleAppsUsage {
+  const month = googleAppsMonth(new Date());
+  return {
+    month,
+    resetsAt: googleAppsMonthEnd(month),
+    freeCalls: GOOGLE_APPS_FREE_CALLS,
+    callsPerCredit: GOOGLE_APPS_CALLS_PER_CREDIT,
+    calls: { gmail: 900, calendar: 240, drive: 100 },
+    paidCredits: 15,
+    limitCredits: GOOGLE_APPS_DEFAULT_LIMIT,
+    stopped: null,
+    ...changes,
+  };
+}
+
+function googleAppsStopAfterLimit(usage: GoogleAppsUsage, limitCredits: number | null): GoogleAppsUsage["stopped"] {
+  if (usage.stopped !== "limit") return usage.stopped;
+  return limitCredits === null || limitCredits > usage.paidCredits ? null : "limit";
 }
 
 export interface MockSentMessage {
@@ -546,6 +580,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
   let claudeUserSetup: ClaudeUserSetupSetting = { ...DEFAULT_CLAUDE_USER_SETUP };
   let cacheExpiryCompaction: CacheExpiryCompactionSetting = { ...DEFAULT_CACHE_EXPIRY_COMPACTION };
   let mediaApprovalCredits: MediaApprovalCreditsSetting = { ...DEFAULT_MEDIA_APPROVAL_CREDITS_SETTING };
+  let googleAppsUsage: GoogleAppsUsage = clone(options.googleAppsUsage ?? previewGoogleAppsUsage());
   let contextCompactionSizes: ContextCompactionSizes = {
     sizes: CONTEXT_COMPACTION_SIZE_PROVIDERS.map((provider) => ({
       provider,
@@ -1164,6 +1199,35 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
     emitTasks(agentId);
     return task;
   }
+
+  const builderTasks = new Map<string, AgentTask>();
+  let builderRuntime: WorkflowBuilderRuntime = { provider: "codex", model: "gpt-6-luna", reasoningEffort: "low" };
+  const builderSession = (workflowId: string): WorkflowBuilderSession => {
+    const task = builderTasks.get(workflowId);
+    return { agentId: WORKFLOW_BUILDER_AGENT_ID, ...builderRuntime, task: task ? clone(task) : null };
+  };
+  const workflowBuilder = (
+    workflows: OpenBotDesktopApi["workflows"],
+  ): Pick<OpenBotDesktopApi["workflows"], "builderOpen" | "builderSend" | "builderRuntime"> => ({
+    builderOpen: async (input) => {
+      await workflows.get(input.workflowId);
+      return builderSession(input.workflowId);
+    },
+    builderSend: async (input) => {
+      const detail = await workflows.get(input.workflowId);
+      const existing = builderTasks.get(input.workflowId);
+      const task = existing ?? createTask(WORKFLOW_BUILDER_AGENT_ID, detail.summary.title);
+      builderTasks.set(input.workflowId, task);
+      if (task.closedAt) Object.assign(task, { closedAt: null, state: "idle" });
+      runTaskTurn(task, input.text);
+      return clone(task);
+    },
+    builderRuntime: async ({ workflowId, ...runtime }) => {
+      await workflows.get(workflowId);
+      builderRuntime = runtime;
+      return builderSession(workflowId);
+    },
+  });
 
   function runTaskTurn(task: AgentTask, text: string, replyToMessageId: string | null = null): QueuedMessageReceipt {
     if (task.closedAt) throw new Error(sourceText("error.backend.threadArchived"));
@@ -1790,11 +1854,14 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
     providerRuntimes: mockProviderRuntimes.providerRuntimes,
     openUrl: async () => undefined,
     voice: mockVoice.voice,
-    workflows: mockWorkflows(
-      options.workflows ?? [],
-      (workflowId) => emitAgentEvent({ type: "workflows-changed", workflowId }),
-      () => emitAgentEvent({ type: "workflow-folders-changed" }),
-    ),
+    workflows: (() => {
+      const workflows = mockWorkflows(
+        options.workflows ?? [],
+        (workflowId) => emitAgentEvent({ type: "workflows-changed", workflowId }),
+        () => emitAgentEvent({ type: "workflow-folders-changed" }),
+      );
+      return { ...workflows, ...workflowBuilder(workflows) };
+    })(),
     crm: mockCrm(options.crm ?? {}, () => emitAgentEvent({ type: "crm-changed" })),
     email: mockEmail(options.email ?? mockEmailDemo(), (type) => emitAgentEvent({ type })),
     routineResults: mockRoutineResults(routines, options, (agentId) =>
@@ -3869,6 +3936,7 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       ...hostTurnLimits,
       ...createMockHostAgentLimit(() => agents.length),
       ...createMockHostPersonality(),
+      ...createMockHostSharedInstructions(),
       getAgentMemoryLimit: async () => hostAgentMemoryLimit(agentMemoryLimit),
       setAgentMemoryLimit: async (limit) => {
         if (!isAgentMemoryLimit(limit)) throw new Error("Agent memory limit is required.");
@@ -3926,6 +3994,17 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
         if (!parsed) throw new Error("Invalid media approval credits.");
         mediaApprovalCredits = { ...mediaApprovalCredits, ...parsed };
         return clone(mediaApprovalCredits);
+      },
+      getGoogleAppsUsage: async () => clone(googleAppsUsage),
+      setGoogleAppsLimit: async (update) => {
+        const parsed = parseGoogleAppsLimitUpdate(update);
+        if (!parsed) throw new Error("Invalid Google apps limit.");
+        googleAppsUsage = {
+          ...googleAppsUsage,
+          limitCredits: parsed.limitCredits,
+          stopped: googleAppsStopAfterLimit(googleAppsUsage, parsed.limitCredits),
+        };
+        return clone(googleAppsUsage);
       },
       getClaudeUserSetup: async () => clone(claudeUserSetup),
       setClaudeUserSetup: async (enabled) => {

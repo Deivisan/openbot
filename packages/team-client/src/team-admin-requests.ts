@@ -3,6 +3,7 @@ import {
   type DownloadableProviderId,
   isAgentProviderRef,
 } from "@openbot/contracts/agent-providers";
+import type { GoogleAppsLimitUpdate, GoogleAppsUsage } from "@openbot/contracts/google-apps-usage";
 import { parseHostedSiteList } from "@openbot/contracts/hosted-sites";
 import {
   type AccountUsage,
@@ -109,6 +110,7 @@ import {
   decodeHostProviderAccountUsage,
   decodeHostReleaseStatus,
   decodeHostRemoteChatContent,
+  decodeHostSharedInstructions,
   decodeHostSignalHomeSettings,
   decodeHostSkillLearning,
   decodeHostTimezoneSettings,
@@ -170,6 +172,7 @@ import {
   type HostRemoteChatContent,
   type HostSetDiscordAccessInput,
   type HostSetMessagingEnabledInput,
+  type HostSharedInstructions,
   type HostSignalHomeSettings,
   type HostSkillLearning,
   type HostTimezoneSettings,
@@ -381,6 +384,10 @@ import type { CUSTOM_PROVIDER_HARNESS_ROUTES } from "@openbot/contracts/team-pro
 import { DISCORD_ACCESS_ROUTES } from "@openbot/contracts/team-protocol/discord-access-v1";
 import { EVENTS_ROUTES } from "@openbot/contracts/team-protocol/events-v1";
 import { GITHUB_SKILLS_ROUTES } from "@openbot/contracts/team-protocol/github-skills-v1";
+import {
+  decodeGoogleAppsUsageResponse,
+  GOOGLE_APPS_USAGE_ROUTES,
+} from "@openbot/contracts/team-protocol/google-apps-usage-v1";
 import { HOST_ADMIN_ROUTES } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_AGENT_LIMIT_ROUTES } from "@openbot/contracts/team-protocol/host-agent-limit-v1";
 import { HOST_APPEARANCE_ROUTES, type ServerAppearance } from "@openbot/contracts/team-protocol/host-appearance-v1";
@@ -389,6 +396,7 @@ import { HOST_MEMBER_UPDATE_ROUTES } from "@openbot/contracts/team-protocol/host
 import { HOST_PERSONALITY_ROUTES } from "@openbot/contracts/team-protocol/host-personality-v1";
 import { HOST_RELEASE_ROUTES } from "@openbot/contracts/team-protocol/host-release-v1";
 import { HOST_RESTART_ROUTES } from "@openbot/contracts/team-protocol/host-restart-v1";
+import { HOST_SHARED_INSTRUCTIONS_ROUTES } from "@openbot/contracts/team-protocol/host-shared-instructions-v1";
 import { HOST_SIGNAL_HOME_ROUTES } from "@openbot/contracts/team-protocol/host-signal-home-v1";
 import { HOST_TIMEZONE_ROUTES } from "@openbot/contracts/team-protocol/host-timezone-v1";
 import { HOST_TURN_LIMITS_ROUTES } from "@openbot/contracts/team-protocol/host-turn-limits-v1";
@@ -1001,6 +1009,25 @@ export function setHostPersonality(
   );
 }
 
+export function getHostSharedInstructions(
+  request: TeamApiRequest,
+): Effect.Effect<HostSharedInstructions, TeamAdminRequestError> {
+  return adminCall(() => request("POST", HOST_SHARED_INSTRUCTIONS_ROUTES.settings, decodeHostSharedInstructions, {}));
+}
+
+export function setHostSharedInstructions(
+  request: TeamApiRequest,
+  instructions: HostSharedInstructions,
+): Effect.Effect<HostSharedInstructions, TeamAdminRequestError> {
+  return adminCall(() =>
+    request("POST", HOST_SHARED_INSTRUCTIONS_ROUTES.update, decodeHostSharedInstructions, {
+      enabled: instructions.enabled,
+      aboutUser: instructions.aboutUser,
+      rules: instructions.rules,
+    }),
+  );
+}
+
 export function rotateHostKey(request: TeamApiRequest): Effect.Effect<{ publicKey: string }, TeamAdminRequestError> {
   return adminCall(() =>
     request(
@@ -1215,6 +1242,21 @@ export function setHostMediaApprovalCredits(
 ): Effect.Effect<MediaApprovalCreditsSetting, TeamAdminRequestError> {
   return adminCall(() =>
     request("POST", MEDIA_APPROVAL_CREDITS_ROUTES.update, decodeMediaApprovalCreditsResponse, update),
+  );
+}
+
+export function getHostGoogleAppsUsage(request: TeamApiRequest): Effect.Effect<GoogleAppsUsage, TeamAdminRequestError> {
+  return adminCall(() => request("POST", GOOGLE_APPS_USAGE_ROUTES.usage, decodeGoogleAppsUsageResponse, {}));
+}
+
+export function setHostGoogleAppsLimit(
+  request: TeamApiRequest,
+  update: GoogleAppsLimitUpdate,
+): Effect.Effect<GoogleAppsUsage, TeamAdminRequestError> {
+  return adminCall(() =>
+    request("POST", GOOGLE_APPS_USAGE_ROUTES.limit, decodeGoogleAppsUsageResponse, {
+      limitCredits: update.limitCredits,
+    }),
   );
 }
 

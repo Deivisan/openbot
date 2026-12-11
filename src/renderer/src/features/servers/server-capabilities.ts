@@ -117,12 +117,14 @@ export function serverSupportsCapability(
       capability === "prompt-cache-ttl-pi-v1" ||
       capability === "cache-expiry-compaction-v1" ||
       capability === "media-approval-credits-v1" ||
+      capability === "google-apps-usage-v1" ||
       capability === "model-visibility-v1" ||
       capability === "claude-api-key-v1" ||
       capability === "codex-api-key-v1" ||
       capability === "mistral-code-sign-in-v1" ||
       capability === "antigravity-code-sign-in-v1" ||
       capability === "host-personality-v1" ||
+      capability === "host-shared-instructions-v1" ||
       capability === "agent-access-v1" ||
       capability === "sidebar-folders-v1" ||
       capability === "library-folders-v1" ||

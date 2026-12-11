@@ -47,6 +47,7 @@ import { AGENT_THREAD_READS_EVENTS_CAPABILITY } from "./agent-thread-reads-event
 import { AGENT_THREAD_READS_CAPABILITY } from "./agent-thread-reads-v1";
 import { AGENT_THREAD_REPLIES_CAPABILITY } from "./agent-thread-replies-v1";
 import { AGENT_THREAD_REQUESTS_CAPABILITY } from "./agent-thread-requests-v1";
+import { AGENT_THREAD_UNREAD_CAPABILITY } from "./agent-thread-unread-v1";
 import { AGENT_THREADS_CAPABILITY } from "./agent-threads-v1";
 import { AGENT_TURN_RETRY_CAPABILITY } from "./agent-turn-retry-v1";
 import { AGENT_UPDATE_CAPABILITY } from "./agent-update-v1";
@@ -117,6 +118,7 @@ import { TEAM_CONTEXT_USAGE_CAPABILITY } from "./context-usage-v1";
 import { CONVERSATION_DELTA_ITEM_TYPE_CAPABILITY } from "./conversation-delta-item-type-v1";
 import { CONVERSATION_FILE_SEARCH_CAPABILITY } from "./conversation-file-search-v1";
 import { CONVERSATION_UNREAD_FROM_CAPABILITY } from "./conversation-unread-from-v1";
+import { CREDITS_HOLD_OWN_CAPABILITY } from "./credits-hold-own-v1";
 import { CRM_CAPABILITY } from "./crm-v1";
 import { CUSTOM_AGENTS_CAPABILITY } from "./custom-agents-v1";
 import { CUSTOM_PROVIDER_EDIT_CAPABILITY } from "./custom-provider-edit-v1";
@@ -139,7 +141,9 @@ import {
 import { EVENTS_CAPABILITY } from "./events-v1";
 import { FEEDBACK_WITHDRAW_CAPABILITY } from "./feedback-withdraw-v1";
 import { FOCUS_USE_CAPABILITY } from "./focus-use-v1";
+import { GEMINI_LIVE_VOICE_CAPABILITY } from "./gemini-live-voice-v1";
 import { GITHUB_SKILLS_CAPABILITY } from "./github-skills-v1";
+import { GOOGLE_APPS_USAGE_CAPABILITY } from "./google-apps-usage-v1";
 import { HERMES_IMPORT_CAPABILITY } from "./hermes-import-v1";
 import { TEAM_HISTORY_EXTENT_CAPABILITY } from "./history-extent-v1";
 import { HOST_ADMIN_CAPABILITY } from "./host-admin-v1";
@@ -150,6 +154,7 @@ import { HOST_MEMBER_UPDATE_CAPABILITY } from "./host-member-update-v1";
 import { HOST_PERSONALITY_CAPABILITY } from "./host-personality-v1";
 import { HOST_RELEASE_CAPABILITY } from "./host-release-v1";
 import { HOST_RESTART_CAPABILITY } from "./host-restart-v1";
+import { HOST_SHARED_INSTRUCTIONS_CAPABILITY } from "./host-shared-instructions-v1";
 import { HOST_SIGNAL_HOME_CAPABILITY } from "./host-signal-home-v1";
 import { HOST_TIMEZONE_CAPABILITY } from "./host-timezone-v1";
 import { HOST_TURN_LIMITS_EVENTS_CAPABILITY } from "./host-turn-limits-events-v1";
@@ -240,6 +245,7 @@ import { QUEUE_WELCOME_CAPABILITY } from "./queue-welcome-v1";
 import { QUIET_TURN_CAPABILITY } from "./quiet-turn-v1";
 import { TEAM_REASONING_EFFORTS_CAPABILITY } from "./reasoning-efforts-v1";
 import { REMOTE_CHAT_CONTENT_CAPABILITY } from "./remote-chat-content-v1";
+import { teamRoutePathname } from "./route-pathname";
 import { ROUTINE_CHECK_SCRIPTS_CAPABILITY } from "./routine-check-scripts-v1";
 import { ROUTINE_FLOW_STOP_CAPABILITY } from "./routine-flow-stop-v1";
 import { ROUTINE_FLOWS_CAPABILITY } from "./routine-flows-v1";
@@ -282,6 +288,7 @@ import { TEAM_UI_BLOCK_VAULT_CAPABILITY } from "./ui-block-vault-v1";
 import { TEAM_UI_BLOCKS_CAPABILITY } from "./ui-blocks-v1";
 import { USAGE_CREDITS_CAPABILITY } from "./usage-credits-v1";
 import { TEAM_USAGE_GROUPS_CAPABILITY } from "./usage-groups-v1";
+import { USAGE_LIMIT_EVENT_CAPABILITY } from "./usage-limit-event-v1";
 import { TEAM_USAGE_READ_FAILED_REASON_CAPABILITY } from "./usage-read-failed-reason-v1";
 import { TEAM_USAGE_READ_FAILED_CAPABILITY } from "./usage-read-failed-v1";
 import { TEAM_USAGE_TERTIARY_CAPABILITY } from "./usage-tertiary-v1";
@@ -328,6 +335,7 @@ import { WHATSAPP_EVERY_MESSAGE_CAPABILITY } from "./whatsapp-every-message-v1";
 import { WHATSAPP_READ_ONLY_CAPABILITY } from "./whatsapp-read-only-v1";
 import { WHATSAPP_STATUS_REACTIONS_CAPABILITY } from "./whatsapp-status-reactions-v1";
 import { WHATSAPP_WORKING_MESSAGE_CAPABILITY } from "./whatsapp-working-message-v1";
+import { WORKFLOW_BUILDER_CAPABILITY } from "./workflow-builder-v1";
 import { WORKFLOW_FOLDERS_CAPABILITY } from "./workflow-folders-v1";
 import { WORKFLOW_PRESENCE_CAPABILITY } from "./workflow-presence-v1";
 import { WORKFLOWS_AGENT_FILES_CAPABILITY } from "./workflows-agent-files-v1";
@@ -1029,6 +1037,13 @@ const TEAM_CAPABILITY_REGISTRY = [
   [AGENT_MEMORY_SOURCE_CAPABILITY, V10],
   [WEBHOOK_DOMAIN_CAPABILITY, V10],
   [EMAIL_MULTI_ACCOUNT_CAPABILITY, V10],
+  [HOST_SHARED_INSTRUCTIONS_CAPABILITY, V10],
+  [CREDITS_HOLD_OWN_CAPABILITY, V10],
+  [AGENT_THREAD_UNREAD_CAPABILITY, V10],
+  [USAGE_LIMIT_EVENT_CAPABILITY, V10],
+  [GOOGLE_APPS_USAGE_CAPABILITY, V10],
+  [GEMINI_LIVE_VOICE_CAPABILITY, V10],
+  [WORKFLOW_BUILDER_CAPABILITY, V10],
 ] as const satisfies readonly (readonly [string, TeamCapabilityPlacement])[];
 
 export const TEAM_CURRENT_CAPABILITIES = TEAM_CAPABILITY_REGISTRY.map(([capability]) => capability);
@@ -1051,42 +1066,33 @@ export function supportsTeamSemanticTags(capabilities: readonly string[] | Reado
 }
 
 export function isConversationUnreadRoute(method: string, path: string): boolean {
-  return (
-    method === "POST" &&
-    /^\/v1\/agents\/[^/]+\/conversation\/unread$/u.test(new URL(path, "http://openbot.invalid").pathname)
-  );
+  return method === "POST" && /^\/v1\/agents\/[^/]+\/conversation\/unread$/u.test(teamRoutePathname(path));
 }
 
 export { isQueueSnapshotRoute } from "./current-adapter-routes";
 
 export function isConversationRoute(method: string, path: string): boolean {
-  return (
-    method === "GET" &&
-    /^\/v1\/agents\/[^/]+\/conversation(?:-page)?$/u.test(new URL(path, "http://openbot.invalid").pathname)
-  );
+  return method === "GET" && /^\/v1\/agents\/[^/]+\/conversation(?:-page)?$/u.test(teamRoutePathname(path));
 }
 
 export function isAgentProfileRoute(method: string, path: string): boolean {
-  return (
-    method === "POST" &&
-    /^\/v1\/agents\/profile\/(generate|save)$/u.test(new URL(path, "http://openbot.invalid").pathname)
-  );
+  return method === "POST" && /^\/v1\/agents\/profile\/(generate|save)$/u.test(teamRoutePathname(path));
 }
 
 export function isAgentAnalyticsRoute(method: string, path: string): boolean {
-  return method === "GET" && /^\/v1\/agents\/[^/]+\/analytics$/u.test(new URL(path, "http://openbot.invalid").pathname);
+  return method === "GET" && /^\/v1\/agents\/[^/]+\/analytics$/u.test(teamRoutePathname(path));
 }
 
 export function isHostAnalyticsRoute(method: string, path: string): boolean {
-  return method === "GET" && new URL(path, "http://openbot.invalid").pathname === "/v1/analytics";
+  return method === "GET" && teamRoutePathname(path) === "/v1/analytics";
 }
 
 export function isAgentCreateRoute(method: string, path: string): boolean {
-  return method === "POST" && new URL(path, "http://openbot.invalid").pathname === "/v1/agents";
+  return method === "POST" && teamRoutePathname(path) === "/v1/agents";
 }
 
 export function isAgentMessageRoute(method: string, path: string): boolean {
-  return method === "POST" && /^\/v1\/agents\/[^/]+\/messages$/u.test(new URL(path, "http://openbot.invalid").pathname);
+  return method === "POST" && /^\/v1\/agents\/[^/]+\/messages$/u.test(teamRoutePathname(path));
 }
 
 export const TEAM_BOOTSTRAP_CAPABILITIES = capabilitiesWhere((placement) => placement.bootstrap);
@@ -1166,14 +1172,29 @@ export function teamCapabilityHeaders(
   };
 }
 
+const CAPABILITY_LIST_CACHE_LIMIT = 16;
+const encodedCapabilityLists = new Map<string, TeamCapabilitiesV10>();
+
+function cachedTeamCapabilitiesV10(capabilities: readonly string[]): TeamCapabilitiesV10 {
+  const key = capabilities.join(",");
+  const known = encodedCapabilityLists.get(key);
+  if (known) return known;
+  if (encodedCapabilityLists.size >= CAPABILITY_LIST_CACHE_LIMIT) encodedCapabilityLists.clear();
+  const lists = encodeTeamCapabilitiesV10(capabilities);
+  encodedCapabilityLists.set(key, lists);
+  return lists;
+}
+
 export function teamCapabilityLists(
   protocol: number | null | undefined,
   capabilities: readonly string[],
 ): { capabilities: string[]; absent?: string[] } {
   if (protocol === null || protocol === undefined || protocol < TEAM_PROTOCOL_V10)
     return { capabilities: [...capabilities] };
-  const lists = encodeTeamCapabilitiesV10(capabilities);
-  return lists.absent.length ? lists : { capabilities: lists.capabilities };
+  const lists = cachedTeamCapabilitiesV10(capabilities);
+  return lists.absent.length
+    ? { capabilities: [...lists.capabilities], absent: [...lists.absent] }
+    : { capabilities: [...lists.capabilities] };
 }
 
 export function decodeTeamProtocolSupportExpanded(value: unknown): TeamProtocolSupportV9 {

@@ -3,6 +3,7 @@ import {
   decodeExtensionSignInDenial,
   decodeExtensionSignInRequests,
 } from "@openbot/contracts/extension-sign-in";
+import { decodeGoogleAppsUsage } from "@openbot/contracts/google-apps-usage";
 import { ATTACHMENT_LIMITS, INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
   type AgentIpcRequest,
@@ -57,6 +58,7 @@ import {
   decodeHostMemoryReview,
   decodeHostPersonality,
   decodeHostRemoteChatContent,
+  decodeHostSharedInstructions,
   decodeHostSignalHomeSettings,
   decodeHostSkillLearning,
   decodeHostTimezoneSettings,
@@ -182,6 +184,7 @@ import {
 } from "./agent-dock-decoding";
 import { decodeAgentSyncChangedEvent, decodeScopedAgentEvent } from "./agent-event-decoding";
 import {
+  decodeAccountDeletionStatus,
   decodeAccountSessions,
   decodeAgentDefaults,
   decodeAgentImportSkill,
@@ -221,6 +224,9 @@ import {
   decodeExternalLinkBrowsers,
   decodeExternalLinkFallback,
   decodeExternalLinkPreference,
+  decodeGeminiLiveEvent,
+  decodeGeminiLiveSession,
+  decodeGeminiLiveStatus,
   decodeGitHubConnectorRepositories,
   decodeGitHubConnectorStatus,
   decodeHostedServer,
@@ -441,6 +447,7 @@ import {
 import { decodeTerminalExit, decodeTerminalOutput, decodeTerminalSnapshot } from "./terminal-decoding";
 import { decodeVaultCodes, decodeVaultImportResult, decodeVaultSecret, decodeVaultState } from "./vault-decoding";
 import {
+  decodeWorkflowBuilderSession,
   decodeWorkflowDetail,
   decodeWorkflowFileSaveResult,
   decodeWorkflowFoldersSnapshotFromMain,
@@ -1023,6 +1030,9 @@ const openbotApi: OpenBotDesktopApi = {
     folders: decodeWorkflowFoldersSnapshotFromMain,
     folderAction: decodeWorkflowFoldersSnapshotFromMain,
     setSpot: decodeVoid,
+    builderOpen: decodeWorkflowBuilderSession,
+    builderSend: decodeAgentTask,
+    builderRuntime: decodeWorkflowBuilderSession,
   }),
   crm: bridgeGroup(IPC_ENDPOINTS.crm, {
     overview: decodeCrmOverview,
@@ -1107,6 +1117,12 @@ const openbotApi: OpenBotDesktopApi = {
     startLive: decodeVoiceLiveSession,
     stopLive: decodeVoid,
     liveEvent: decodeVoiceLiveEvent,
+    getGeminiLiveStatus: decodeGeminiLiveStatus,
+    setGeminiLiveKey: decodeGeminiLiveStatus,
+    startGeminiLive: decodeGeminiLiveSession,
+    askGeminiLive: decodeVoid,
+    stopGeminiLive: decodeVoid,
+    geminiLiveEvent: decodeGeminiLiveEvent,
   }),
   auth: bridgeGroup(IPC_ENDPOINTS.auth, {
     getState: decodeCentralAuthState,
@@ -1124,6 +1140,9 @@ const openbotApi: OpenBotDesktopApi = {
     listMobileConnectedDevices: decodeMobileConnectedDevices,
     listAccountSessions: decodeAccountSessions,
     revokeAccountSession: decodeVoid,
+    getAccountDeletion: decodeAccountDeletionStatus,
+    scheduleAccountDeletion: decodeAccountDeletionStatus,
+    cancelAccountDeletion: decodeAccountDeletionStatus,
     revokeMobileConnectedDevice: decodeVoid,
     logout: decodeCentralAuthState,
     openCompanySignIn: decodeCentralAuthState,
@@ -1488,6 +1507,8 @@ const openbotApi: OpenBotDesktopApi = {
     setAgentLimit: decodeHostAgentLimit,
     getPersonality: decodeHostPersonality,
     setPersonality: decodeHostPersonality,
+    getSharedInstructions: decodeHostSharedInstructions,
+    setSharedInstructions: decodeHostSharedInstructions,
     getAgentMemoryLimit: decodeHostAgentMemoryLimit,
     setAgentMemoryLimit: decodeHostAgentMemoryLimit,
     getMemoryReview: decodeHostMemoryReview,
@@ -1507,6 +1528,8 @@ const openbotApi: OpenBotDesktopApi = {
     setCacheExpiryCompaction: decodeCacheExpiryCompactionSetting,
     getMediaApprovalCredits: decodeMediaApprovalCreditsSetting,
     setMediaApprovalCredits: decodeMediaApprovalCreditsSetting,
+    getGoogleAppsUsage: decodeGoogleAppsUsage,
+    setGoogleAppsLimit: decodeGoogleAppsUsage,
     getClaudeUserSetup: decodeClaudeUserSetupSetting,
     setClaudeUserSetup: decodeClaudeUserSetupSetting,
     getContextCompactionSizes: decodeContextCompactionSizes,

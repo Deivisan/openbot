@@ -619,6 +619,60 @@ export const messages = {
   "settings.profile.account.title": "Аккаунт",
   "settings.profile.email.title": "Почта",
   "settings.profile.email.description": "Используется для входа в OpenBot.",
+  "settings.profile.deletion.title": "Удалить аккаунт",
+  "settings.profile.deletion.description":
+    "OpenBot удалит ваш аккаунт через {days} дн. после подтверждения. До этого вы можете отменить удаление.",
+  "settings.profile.deletion.paidPlans": {
+    one: "Вы оплачиваете {count} тариф. Отмените его в разделе «Оплата» и дождитесь окончания оплаченного периода.",
+    few: "Вы оплачиваете {count} тарифа. Отмените их в разделе «Оплата» и дождитесь окончания оплаченного периода.",
+    many: "Вы оплачиваете {count} тарифов. Отмените их в разделе «Оплата» и дождитесь окончания оплаченного периода.",
+    other: "Вы оплачиваете {count} тарифа. Отмените их в разделе «Оплата» и дождитесь окончания оплаченного периода.",
+  },
+  "settings.profile.deletion.sharedServers": {
+    one: "Вы владеете {count} сервером, которым пользуются другие люди. Удалите других людей или передайте сервер новому владельцу.",
+    few: "Вы владеете {count} серверами, которыми пользуются другие люди. Удалите других людей или передайте серверы новым владельцам.",
+    many: "Вы владеете {count} серверами, которыми пользуются другие люди. Удалите других людей или передайте серверы новым владельцам.",
+    other:
+      "Вы владеете {count} сервера, которыми пользуются другие люди. Удалите других людей или передайте серверы новым владельцам.",
+  },
+  "settings.profile.deletion.openBilling": "Открыть раздел «Оплата»",
+  "settings.profile.deletion.action": "Удалить аккаунт",
+  "settings.profile.deletion.scheduledTitle": "Удаление запланировано",
+  "settings.profile.deletion.daysLeft": {
+    one: "Через {count} день",
+    few: "Через {count} дня",
+    many: "Через {count} дней",
+    other: "Через {count} дня",
+  },
+  "settings.profile.deletion.scheduledDescription": "OpenBot удалит ваш аккаунт {date}.",
+  "settings.profile.deletion.scheduledBlocked":
+    "Если в этот день вы ещё оплачиваете тариф или владеете сервером, которым пользуются другие люди, OpenBot отменит удаление.",
+  "settings.profile.deletion.cancel": "Отменить удаление",
+  "settings.profile.deletion.cancelled": "Удаление аккаунта отменено. Ваш аккаунт сохранён.",
+  "settings.profile.deletion.loadFailed": "Не удалось загрузить статус удаления аккаунта.",
+  "settings.profile.deletion.scheduleFailed": "Не удалось запланировать удаление аккаунта. Повторите попытку.",
+  "settings.profile.deletion.scheduleBlocked":
+    "Сейчас нельзя удалить аккаунт. Вы оплачиваете тариф или владеете сервером, которым пользуются другие люди.",
+  "settings.profile.deletion.cancelFailed": "Не удалось отменить удаление аккаунта. Повторите попытку.",
+  "settings.profile.deletion.dialog.title": "Удалить аккаунт?",
+  "settings.profile.deletion.dialog.description":
+    "OpenBot удалит ваш аккаунт через {days} дн. после подтверждения. До этого вы можете отменить удаление.",
+  "settings.profile.deletion.dialog.timeline": "Что произойдёт",
+  "settings.profile.deletion.dialog.today": "Сегодня",
+  "settings.profile.deletion.dialog.todayDetail":
+    "Удаление запланировано. Вы остаётесь в аккаунте и можете отменить удаление в настройках.",
+  "settings.profile.deletion.dialog.endDetail": "OpenBot удаляет аккаунт. После этой даты его нельзя восстановить.",
+  "settings.profile.deletion.dialog.deleted": "Удаляется",
+  "settings.profile.deletion.dialog.deletedProfile": "Ваш профиль, имя и фото",
+  "settings.profile.deletion.dialog.deletedSessions": "Ваши входы на всех компьютерах и телефонах",
+  "settings.profile.deletion.dialog.deletedServers":
+    "Подключение ваших серверов к OpenBot, ваши членства и ваши открытые приглашения",
+  "settings.profile.deletion.dialog.kept": "Сохраняется",
+  "settings.profile.deletion.dialog.keptLocal":
+    "Агенты, чаты и файлы на ваших компьютерах и серверах. Они никогда их не покидали.",
+  "settings.profile.deletion.dialog.keptInvoices": "Счета, потому что их требует хранить закон.",
+  "settings.profile.deletion.dialog.hold": "Удерживайте, чтобы удалить аккаунт",
+  "settings.profile.deletion.dialog.holdHint": "Удерживайте кнопку 2 секунды.",
   "settings.profile.sessions.title": "Сеансы аккаунта",
   "settings.profile.sessions.description":
     "Сеансы остаются активными, пока вы не выйдете или не отключите их. Отключение также завершает активные удалённые подключения этого аккаунта.",
@@ -679,9 +733,9 @@ export const messages = {
     "OpenBot перезапустится со скачанным обновлением, когда агенты простаивают. Участники ваших серверов ненадолго отключатся.",
   "settings.updates.idleRestart.title": "Перезапустить OpenBot",
   "settings.updates.idleRestart.relaunchDescription":
-    "OpenBot перезапустится, когда ни один агент не работает. Новые запуски регулярных задач до этого ждут.",
+    "OpenBot перезапустится, когда ни один агент не работает. Регулярные задачи продолжают выполняться до этого момента.",
   "settings.updates.idleRestart.updateDescription":
-    "OpenBot установит {target}, когда ни один агент не работает. Новые запуски регулярных задач до этого ждут.",
+    "OpenBot установит {target}, когда ни один агент не работает. Регулярные задачи продолжают выполняться до этого момента.",
   "settings.updates.idleRestart.relaunch": "Перезапустить при простое",
   "settings.updates.idleRestart.update": "Установить при простое",
   "settings.updates.allowRemote.title": "Разрешить обновления от участников сервера",
@@ -844,8 +898,15 @@ export const messages = {
     "Голосовые разговоры с любым агентом используют живой голос OpenAI с вашим входом в Codex. Ваш голос, ваши запросы и ответы агента передаются в OpenAI.",
   "settings.voice.speech.codexLive.serverDescription":
     "Голосовые разговоры с любым агентом используют живой голос OpenAI со входом в Codex на сервере. Ваш голос, ваши запросы и ответы агента передаются в OpenAI.",
+  "settings.voice.geminiLive.title": "Живой голос Gemini",
+  "settings.voice.geminiLive.description":
+    "Голосовые разговоры с любым агентом используют Gemini 4 Live с вашим ключом Gemini API. Ваш голос, ваши запросы и ответы агента передаются в Google.",
+  "settings.voice.geminiLive.serverDescription":
+    "Голосовые разговоры с любым агентом используют Gemini 4 Live с ключом Gemini API сервера. Ваш голос, ваши запросы и ответы агента передаются в Google.",
   "settings.voice.speech.speed.title": "Скорость",
   "settings.voice.speech.voice.title": "Голос",
+  "settings.voice.speech.voice.description":
+    "Действует со следующего голосового разговора. Агент со своим голосом сохраняет его.",
   "settings.voice.speech.voice.female": "Женский голос {number}",
   "settings.voice.speech.voice.male": "Мужской голос {number}",
   "settings.voice.speech.voice.listen": "Прослушать",
@@ -1088,4 +1149,54 @@ export const messages = {
   "settings.profile.extensionSignIn.snoozedOff": "Скрыты, пока вы не включите их снова.",
   "settings.profile.extensionSignIn.turnOn": "Включить снова",
   "settings.profile.extensionSignIn.failed": "Не удалось снова включить запросы на вход.",
+  "settings.googleApps.title": "Приложения Google",
+  "settings.googleApps.description": "Вызовы, которые агенты делают к Gmail, Google Календарю и Google Диску.",
+  "settings.googleApps.loadFailed": "Не удалось загрузить использование приложений Google.",
+  "settings.googleApps.month.title": "Этот месяц",
+  "settings.googleApps.month.description":
+    "Все приложения Google на этом сервере делят {free} бесплатных вызовов в месяц. Далее 1 кредит = {perCredit} вызовов. Поиск считается как {search} вызовов.",
+  "settings.googleApps.month.calls": "Вызовы: {month}",
+  "settings.googleApps.calls": {
+    one: "{amount} вызов",
+    few: "{amount} вызова",
+    many: "{amount} вызовов",
+    other: "{amount} вызова",
+  },
+  "settings.googleApps.credits": {
+    one: "{amount} кредит",
+    few: "{amount} кредита",
+    many: "{amount} кредитов",
+    other: "{amount} кредита",
+  },
+  "settings.googleApps.bar.pace": "пока · около {amount} к {date}",
+  "settings.googleApps.bar.summary": "{used} пока, около {paced} к {date}",
+  "settings.googleApps.bar.need": "Около {credits} на месяц: {month}",
+  "settings.googleApps.bar.freeEnough": "Бесплатных вызовов хватит на месяц: {month}",
+  "settings.googleApps.bar.free": "Бесплатно",
+  "settings.googleApps.bar.credits": "Кредиты",
+  "settings.googleApps.bar.expected": "Ожидается",
+  "settings.googleApps.bar.overLimit": "Сверх лимита",
+  "settings.googleApps.bar.noCredits": "Нет кредитов",
+  "settings.googleApps.bar.limit": "Лимит",
+  "settings.googleApps.bar.of": "{used} из {total}",
+  "settings.googleApps.bar.setLimit": "Установить лимит {amount}",
+  "settings.googleApps.balance.title": "Кредиты сервера",
+  "settings.googleApps.balance.empty": "Кредиты закончились. Вызовы приложений Google остановлены.",
+  "settings.googleApps.balance.enough": "При таком темпе хватит на месяц: {month}.",
+  "settings.googleApps.balance.runsOut": "При таком темпе закончатся около {date}.",
+  "settings.googleApps.limit.title": "Месячный лимит кредитов",
+  "settings.googleApps.limit.description":
+    "Когда сервер достигает лимита, вызовы приложений Google останавливаются до {date}.",
+  "settings.googleApps.limit.value": "Лимит",
+  "settings.googleApps.limit.valueDescription":
+    "1 кредит = {perCredit} вызовов, поэтому {credits} = {calls} после бесплатных вызовов.",
+  "settings.googleApps.limit.unit": "кредитов в месяц",
+  "settings.googleApps.stopped.limitTitle": "Приложения Google остановлены на этот месяц",
+  "settings.googleApps.stopped.limit": "Сервер достиг лимита: {credits}. Повысьте лимит или подождите до {date}.",
+  "settings.googleApps.stopped.creditsTitle": "Приложения Google остановлены",
+  "settings.googleApps.stopped.credits":
+    "У сервера закончились кредиты. Купите кредиты или подождите до {date}, чтобы получить новые бесплатные вызовы.",
+  "settings.googleApps.apps.title": "По приложениям",
+  "settings.googleApps.apps.description": "Все аккаунты Google и участники этого сервера.",
+  "settings.googleApps.apps.bar": "{app}: {calls} ({month})",
 } as const satisfies PartialTranslation<typeof source>;

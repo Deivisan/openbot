@@ -713,8 +713,11 @@ const MessageRow = memo(function MessageRow({
   const fileAttachments = agentMessage?.attachments;
   const fileTurnId = agentMessage?.turnId;
   const fileSpeakerId = agentMessage?.speaker?.id;
+  const bodyDirectory = useMemo(() => messageFileDirectory(fileBody), [fileBody]);
+  const directoryPath = bodyDirectory?.path;
+  const directoryKind = bodyDirectory?.kind;
   const openMessageFile = useMemo<OpenMessageFile>(() => {
-    const directory = messageFileDirectory(fileBody);
+    const directory = directoryPath && directoryKind ? { path: directoryPath, kind: directoryKind } : null;
     const turnAttachmentNamed = (name: string) =>
       fileTurnId ? onlyAttachmentNamed(turnAttachments(fileTurnId, fileSpeakerId), name) : undefined;
     const attachmentOf = (file: MessageFileTarget) => {
@@ -742,7 +745,17 @@ const MessageRow = memo(function MessageRow({
           );
       },
     };
-  }, [fileBody, fileAgentId, fileAttachments, fileTurnId, fileSpeakerId, turnAttachments, chatAttachments, openFile]);
+  }, [
+    directoryPath,
+    directoryKind,
+    fileAgentId,
+    fileAttachments,
+    fileTurnId,
+    fileSpeakerId,
+    turnAttachments,
+    chatAttachments,
+    openFile,
+  ]);
   const memberColor =
     message.kind === "message" && message.sender ? avatarHeadColor(message.sender.id, null) : undefined;
   const tone =
@@ -1755,7 +1768,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   const themeMuted = String(themeMutedColor);
   const reducedMotion = useReducedMotion();
   const textReveal = useMotionPreference("textReveal");
-  const animateMessages = isFocused && online && appActive;
+  const animateActivity = isFocused && online;
+  const animateMessages = animateActivity && appActive;
   const watchesArrivals = animateMessages && historyState === "ready" && !catchingUp;
   const replyHaptics = useReplyHaptics(watchesArrivals && motion.responseVisible);
   const conversationKey = JSON.stringify([target.serverId, target.kind, target.id]);
@@ -2330,12 +2344,12 @@ export const ChatMessageList = memo(function ChatMessageList({
       label: activityLabel,
       accessibilityLabel: `${activityAgent?.name ?? target.name}: ${activityLabel}`,
       agent: activityAgent,
-      mood: animateMessages ? agentActivityMood(activity) : "idle",
+      mood: animateActivity ? agentActivityMood(activity) : "idle",
       online,
-      animateAvatar: animateMessages,
+      animateAvatar: animateActivity,
       onPress: onOpenTurn && turnId ? () => onOpenTurn(turnId) : undefined,
       shimmer:
-        animateMessages &&
+        animateActivity &&
         motion.historyVisible &&
         motion.responseVisible &&
         !reducedMotion &&

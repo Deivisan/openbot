@@ -604,6 +604,48 @@ export const messages = {
   "settings.profile.account.title": "アカウント",
   "settings.profile.email.title": "メールアドレス",
   "settings.profile.email.description": "OpenBot へのサインインに使います。",
+  "settings.profile.deletion.title": "アカウントを削除",
+  "settings.profile.deletion.description":
+    "確認から {days} 日後に OpenBot がアカウントを削除します。それまではキャンセルできます。",
+  "settings.profile.deletion.paidPlans": {
+    other: "{count} 件のプランを支払い中です。お支払いで解約し、支払い済みの期間が終わるまでお待ちください。",
+  },
+  "settings.profile.deletion.sharedServers": {
+    other:
+      "ほかの人が使っているサーバーを {count} 台所有しています。ほかの人を削除するか、サーバーを新しいオーナーに譲渡してください。",
+  },
+  "settings.profile.deletion.openBilling": "お支払いを開く",
+  "settings.profile.deletion.action": "アカウントを削除",
+  "settings.profile.deletion.scheduledTitle": "削除が予定されています",
+  "settings.profile.deletion.daysLeft": { other: "{count} 日後" },
+  "settings.profile.deletion.scheduledDescription": "OpenBot は {date}にアカウントを削除します。",
+  "settings.profile.deletion.scheduledBlocked":
+    "その日にまだプランを支払っているか、ほかの人が使っているサーバーを所有している場合、OpenBot は削除をキャンセルします。",
+  "settings.profile.deletion.cancel": "削除をキャンセル",
+  "settings.profile.deletion.cancelled": "アカウントの削除をキャンセルしました。アカウントはそのまま残ります。",
+  "settings.profile.deletion.loadFailed": "アカウント削除の状態を読み込めませんでした。",
+  "settings.profile.deletion.scheduleFailed": "アカウントの削除を予定できませんでした。もう一度お試しください。",
+  "settings.profile.deletion.scheduleBlocked":
+    "今はアカウントを削除できません。プランを支払っているか、ほかの人が使っているサーバーを所有しています。",
+  "settings.profile.deletion.cancelFailed": "アカウントの削除をキャンセルできませんでした。もう一度お試しください。",
+  "settings.profile.deletion.dialog.title": "アカウントを削除しますか？",
+  "settings.profile.deletion.dialog.description":
+    "確認から {days} 日後に OpenBot がアカウントを削除します。それまではキャンセルできます。",
+  "settings.profile.deletion.dialog.timeline": "この後の流れ",
+  "settings.profile.deletion.dialog.today": "今日",
+  "settings.profile.deletion.dialog.todayDetail":
+    "削除が予定されます。サインインしたままで、設定からキャンセルできます。",
+  "settings.profile.deletion.dialog.endDetail": "OpenBot がアカウントを削除します。この日以降は元に戻せません。",
+  "settings.profile.deletion.dialog.deleted": "削除されるもの",
+  "settings.profile.deletion.dialog.deletedProfile": "プロフィール、名前、写真",
+  "settings.profile.deletion.dialog.deletedSessions": "すべてのコンピューターとスマートフォンでのサインイン",
+  "settings.profile.deletion.dialog.deletedServers": "サーバーと OpenBot の接続、メンバーシップ、未承認の招待",
+  "settings.profile.deletion.dialog.kept": "残るもの",
+  "settings.profile.deletion.dialog.keptLocal":
+    "コンピューターとサーバー上のエージェント、チャット、ファイル。これらが外部に出たことはありません。",
+  "settings.profile.deletion.dialog.keptInvoices": "請求書（法律で保管が義務付けられているため）。",
+  "settings.profile.deletion.dialog.hold": "長押ししてアカウントを削除",
+  "settings.profile.deletion.dialog.holdHint": "ボタンを 2 秒間押し続けてください。",
   "settings.profile.sessions.title": "アカウントのセッション",
   "settings.profile.sessions.description":
     "セッションは、ログアウトするか接続を解除するまでサインインしたままです。接続を解除すると、このアカウントのアクティブなリモート接続も終了します。",
@@ -665,9 +707,9 @@ export const messages = {
     "エージェントがアイドル状態のときに、OpenBot はダウンロード済みのアップデートで再起動します。サーバーのメンバーは短時間切断されます。",
   "settings.updates.idleRestart.title": "OpenBot を再起動",
   "settings.updates.idleRestart.relaunchDescription":
-    "OpenBot は、作業中のエージェントがいなくなったときに再起動します。新しいルーティンの実行はそれまで待機します。",
+    "OpenBot は、作業中のエージェントがいなくなったときに再起動します。ルーティンはそれまで通常どおり実行されます。",
   "settings.updates.idleRestart.updateDescription":
-    "OpenBot は、作業中のエージェントがいなくなったときに {target} をインストールします。新しいルーティンの実行はそれまで待機します。",
+    "OpenBot は、作業中のエージェントがいなくなったときに {target} をインストールします。ルーティンはそれまで通常どおり実行されます。",
   "settings.updates.idleRestart.relaunch": "アイドル時に再起動",
   "settings.updates.idleRestart.update": "アイドル時にインストール",
   "settings.updates.allowRemote.title": "サーバーのメンバーからのアップデートを許可する",
@@ -814,8 +856,15 @@ export const messages = {
     "どのエージェントとの音声会話も、Codex のサインインで OpenAI のライブ音声を使います。音声、依頼、エージェントの返信は OpenAI に送られます。",
   "settings.voice.speech.codexLive.serverDescription":
     "どのエージェントとの音声会話も、サーバーの Codex のサインインで OpenAI のライブ音声を使います。音声、依頼、エージェントの返信は OpenAI に送られます。",
+  "settings.voice.geminiLive.title": "Gemini ライブ音声",
+  "settings.voice.geminiLive.description":
+    "どのエージェントとの音声会話も、Gemini API キーで Gemini 4 Live を使います。音声、依頼、エージェントの返信は Google に送られます。",
+  "settings.voice.geminiLive.serverDescription":
+    "どのエージェントとの音声会話も、サーバーの Gemini API キーで Gemini 4 Live を使います。音声、依頼、エージェントの返信は Google に送られます。",
   "settings.voice.speech.speed.title": "速度",
   "settings.voice.speech.voice.title": "声",
+  "settings.voice.speech.voice.description":
+    "次の音声会話から適用されます。独自の声を持つエージェントはその声のままです。",
   "settings.voice.speech.voice.female": "女性の声 {number}",
   "settings.voice.speech.voice.male": "男性の声 {number}",
   "settings.voice.speech.voice.listen": "試聴",
@@ -1033,4 +1082,45 @@ export const messages = {
   "settings.profile.extensionSignIn.snoozedOff": "再びオンにするまで非表示です。",
   "settings.profile.extensionSignIn.turnOn": "再びオンにする",
   "settings.profile.extensionSignIn.failed": "サインインリクエストを再びオンにできませんでした。",
+  "settings.googleApps.title": "Google アプリ",
+  "settings.googleApps.description": "エージェントが Gmail、Google カレンダー、Google ドライブに送る呼び出し。",
+  "settings.googleApps.loadFailed": "Google アプリの使用状況を読み込めませんでした。",
+  "settings.googleApps.month.title": "今月",
+  "settings.googleApps.month.description":
+    "このサーバーのすべての Google アプリで、毎月 {free} 回の無料呼び出しを共有します。その後は 1 クレジット = {perCredit} 回です。検索は {search} 回として数えます。",
+  "settings.googleApps.month.calls": "{month} の呼び出し",
+  "settings.googleApps.calls": { other: "{amount} 回" },
+  "settings.googleApps.credits": { other: "{amount} クレジット" },
+  "settings.googleApps.bar.pace": "現在まで · {date} までに約 {amount}",
+  "settings.googleApps.bar.summary": "現在まで {used}、{date} までに約 {paced}",
+  "settings.googleApps.bar.need": "{month} は約 {credits}",
+  "settings.googleApps.bar.freeEnough": "{month} は無料呼び出しで足ります",
+  "settings.googleApps.bar.free": "無料",
+  "settings.googleApps.bar.credits": "クレジット",
+  "settings.googleApps.bar.expected": "予測",
+  "settings.googleApps.bar.overLimit": "上限超過",
+  "settings.googleApps.bar.noCredits": "クレジットなし",
+  "settings.googleApps.bar.limit": "上限",
+  "settings.googleApps.bar.of": "{used} / {total}",
+  "settings.googleApps.bar.setLimit": "上限を {amount} にする",
+  "settings.googleApps.balance.title": "サーバーのクレジット",
+  "settings.googleApps.balance.empty": "クレジットがありません。Google アプリの呼び出しは停止しました。",
+  "settings.googleApps.balance.enough": "このペースで {month} は足ります。",
+  "settings.googleApps.balance.runsOut": "このペースでは {date} ごろになくなります。",
+  "settings.googleApps.limit.title": "月間クレジット上限",
+  "settings.googleApps.limit.description":
+    "サーバーが上限に達すると、Google アプリの呼び出しは {date} まで停止します。",
+  "settings.googleApps.limit.value": "上限",
+  "settings.googleApps.limit.valueDescription":
+    "1 クレジット = {perCredit} 回なので、無料呼び出しの後 {credits} = {calls} です。",
+  "settings.googleApps.limit.unit": "クレジット / 月",
+  "settings.googleApps.stopped.limitTitle": "今月の Google アプリは停止中",
+  "settings.googleApps.stopped.limit":
+    "サーバーが上限の {credits} に達しました。上限を上げるか、{date} までお待ちください。",
+  "settings.googleApps.stopped.creditsTitle": "Google アプリは停止中",
+  "settings.googleApps.stopped.credits":
+    "サーバーのクレジットがなくなりました。クレジットを購入するか、新しい無料呼び出しの {date} までお待ちください。",
+  "settings.googleApps.apps.title": "アプリ別",
+  "settings.googleApps.apps.description": "このサーバーのすべての Google アカウントとメンバー。",
+  "settings.googleApps.apps.bar": "{app}: {month} に {calls}",
 } as const satisfies PartialTranslation<typeof source>;

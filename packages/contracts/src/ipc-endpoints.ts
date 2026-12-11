@@ -1,3 +1,4 @@
+import type { AccountDeletionStatus } from "./account-deletion";
 import type { AgentProviderRef, DownloadableProviderId, ManagedProviderId } from "./agent-providers";
 import type { AppAppearancePreference, SetAppAppearancePreferenceInput } from "./app-appearance";
 import type { AppInterfaceSizePreference, SetAppInterfaceSizePreferenceInput } from "./app-interface-size";
@@ -29,6 +30,7 @@ import type {
   ExtensionSignInDenyInput,
   ExtensionSignInRequests,
 } from "./extension-sign-in";
+import type { GoogleAppsLimitUpdate, GoogleAppsUsage } from "./google-apps-usage";
 import type {
   CreateHostedServerInput,
   DeleteHostedServerInput,
@@ -457,6 +459,7 @@ import type { HostAgentLimit, HostAgentLimitInput } from "./ipc-host-agent-limit
 import type { HostAnalytics, HostAnalyticsInput } from "./ipc-host-analytics";
 import type { HostPersonality } from "./ipc-host-personality";
 import type { HostReleaseStatus } from "./ipc-host-release";
+import type { HostSharedInstructions } from "./ipc-host-shared-instructions";
 import type { HostSignalHomeSettings } from "./ipc-host-signal-home";
 import type { HostTimezoneSettings } from "./ipc-host-timezone";
 import type { HostTurnLimits, HostTurnLimitsInput } from "./ipc-host-turn-limits";
@@ -729,6 +732,13 @@ import type {
 import type { RetryTurnInput } from "./ipc-turn-retry";
 import type { VaultImportResult, VaultSaveInput, VaultSecretRequest, VaultState, VaultTwoStepCodes } from "./ipc-vault";
 import type {
+  GeminiLiveAsk,
+  GeminiLiveEvent,
+  GeminiLiveKeyInput,
+  GeminiLiveSession,
+  GeminiLiveStart,
+  GeminiLiveStatus,
+  GeminiLiveStop,
   HostVoiceModel,
   HostVoiceModelChange,
   SpeechApiKeyInput,
@@ -755,6 +765,12 @@ import type {
   VoiceTranscriptionInput,
   VoiceTranscriptionResult,
 } from "./ipc-voice";
+import type {
+  OpenWorkflowBuilderInput,
+  SendWorkflowBuilderInput,
+  SetWorkflowBuilderRuntimeInput,
+  WorkflowBuilderSession,
+} from "./ipc-workflow-builder";
 import type { WorkflowFileSaveResult } from "./ipc-workflow-file";
 import type { WorkflowFolderAction, WorkflowFoldersSnapshot } from "./ipc-workflow-folders";
 import type {
@@ -1026,6 +1042,12 @@ export const IPC_ENDPOINTS = {
     startLive: scopedRequest<VoiceLiveStart, VoiceLiveSession>()("voice:start-live"),
     stopLive: request<VoiceLiveStop, void>()("voice:stop-live"),
     liveEvent: event<VoiceLiveEvent>()("voice:live-event"),
+    getGeminiLiveStatus: scopedQuery<GeminiLiveStatus>()("voice:get-gemini-live-status"),
+    setGeminiLiveKey: scopedRequest<GeminiLiveKeyInput, GeminiLiveStatus>()("voice:set-gemini-live-key"),
+    startGeminiLive: scopedRequest<GeminiLiveStart, GeminiLiveSession>()("voice:start-gemini-live"),
+    askGeminiLive: request<GeminiLiveAsk, void>()("voice:ask-gemini-live"),
+    stopGeminiLive: request<GeminiLiveStop, void>()("voice:stop-gemini-live"),
+    geminiLiveEvent: event<GeminiLiveEvent>()("voice:gemini-live-event"),
   },
   dynamicIsland: {
     getPreference: request<undefined, DynamicIslandPreference>()("dynamic-island:get-preference"),
@@ -1399,6 +1421,10 @@ export const IPC_ENDPOINTS = {
     setAgentLimit: scopedRequest<HostAgentLimitInput, HostAgentLimit, "required">()("host-admin:set-agent-limit"),
     getPersonality: scopedQuery<HostPersonality, "required">()("host-admin:get-personality"),
     setPersonality: scopedRequest<HostPersonality, HostPersonality, "required">()("host-admin:set-personality"),
+    getSharedInstructions: scopedQuery<HostSharedInstructions, "required">()("host-admin:get-shared-instructions"),
+    setSharedInstructions: scopedRequest<HostSharedInstructions, HostSharedInstructions, "required">()(
+      "host-admin:set-shared-instructions",
+    ),
     getAgentMemoryLimit: scopedQuery<HostAgentMemoryLimit, "required">()("host-admin:get-agent-memory-limit"),
     setAgentMemoryLimit: scopedRequest<number, HostAgentMemoryLimit, "required">()("host-admin:set-agent-memory-limit"),
     getMemoryReview: scopedQuery<HostMemoryReview, "required">()("host-admin:get-memory-review"),
@@ -1431,6 +1457,10 @@ export const IPC_ENDPOINTS = {
     ),
     setMediaApprovalCredits: scopedRequest<MediaApprovalCreditsUpdate, MediaApprovalCreditsSetting, "required">()(
       "host-admin:set-media-approval-credits",
+    ),
+    getGoogleAppsUsage: scopedQuery<GoogleAppsUsage, "required">()("host-admin:get-google-apps-usage"),
+    setGoogleAppsLimit: scopedRequest<GoogleAppsLimitUpdate, GoogleAppsUsage, "required">()(
+      "host-admin:set-google-apps-limit",
     ),
     getClaudeUserSetup: scopedQuery<ClaudeUserSetupSetting, "required">()("host-admin:get-claude-user-setup"),
     setClaudeUserSetup: scopedRequest<boolean, ClaudeUserSetupSetting, "required">()(
@@ -1656,6 +1686,9 @@ export const IPC_ENDPOINTS = {
     listMobileConnectedDevices: request<string, MobileConnectedDevice[]>()("auth:list-mobile-connected-devices"),
     listAccountSessions: request<undefined, AccountSession[]>()("auth:list-account-sessions"),
     revokeAccountSession: request<string, void>()("auth:revoke-account-session"),
+    getAccountDeletion: request<undefined, AccountDeletionStatus>()("auth:get-account-deletion"),
+    scheduleAccountDeletion: request<undefined, AccountDeletionStatus>()("auth:schedule-account-deletion"),
+    cancelAccountDeletion: request<undefined, AccountDeletionStatus>()("auth:cancel-account-deletion"),
     revokeMobileConnectedDevice: request<string, void>()("auth:revoke-mobile-connected-device"),
     logout: request<undefined, CentralAuthState>()("auth:logout"),
     openCompanySignIn: request<undefined, CentralAuthState>()("auth:open-company-sign-in"),
@@ -1931,6 +1964,11 @@ export const IPC_ENDPOINTS = {
     folders: scopedQuery<WorkflowFoldersSnapshot>()("workflows:folders"),
     folderAction: scopedRequest<WorkflowFolderAction, WorkflowFoldersSnapshot>()("workflows:folder-action"),
     setSpot: scopedRequest<WorkflowSpotInput, void>()("workflows:set-spot"),
+    builderOpen: scopedRequest<OpenWorkflowBuilderInput, WorkflowBuilderSession>()("workflows:builder-open"),
+    builderSend: scopedRequest<SendWorkflowBuilderInput, AgentTask>()("workflows:builder-send"),
+    builderRuntime: scopedRequest<SetWorkflowBuilderRuntimeInput, WorkflowBuilderSession>()(
+      "workflows:builder-runtime",
+    ),
   },
   crm: {
     overview: scopedQuery<CrmOverview>()("crm:overview"),

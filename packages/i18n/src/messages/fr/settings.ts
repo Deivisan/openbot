@@ -621,6 +621,52 @@ export const messages = {
   "settings.profile.account.title": "Compte",
   "settings.profile.email.title": "E-mail",
   "settings.profile.email.description": "Utilisé pour vous connecter à OpenBot.",
+  "settings.profile.deletion.title": "Supprimer le compte",
+  "settings.profile.deletion.description":
+    "OpenBot supprime votre compte {days} jours après votre confirmation. Vous pouvez annuler la suppression d’ici là.",
+  "settings.profile.deletion.paidPlans": {
+    one: "Vous payez {count} offre. Résiliez-la dans « Facturation », puis attendez la fin de sa période payée.",
+    other: "Vous payez {count} offres. Résiliez-les dans « Facturation », puis attendez la fin de leur période payée.",
+  },
+  "settings.profile.deletion.sharedServers": {
+    one: "Vous possédez {count} serveur que d’autres personnes utilisent. Retirez ces personnes ou transférez le serveur à un nouveau propriétaire.",
+    other:
+      "Vous possédez {count} serveurs que d’autres personnes utilisent. Retirez ces personnes ou transférez les serveurs à de nouveaux propriétaires.",
+  },
+  "settings.profile.deletion.openBilling": "Ouvrir Facturation",
+  "settings.profile.deletion.action": "Supprimer le compte",
+  "settings.profile.deletion.scheduledTitle": "Suppression planifiée",
+  "settings.profile.deletion.daysLeft": { one: "Dans {count} jour", other: "Dans {count} jours" },
+  "settings.profile.deletion.scheduledDescription": "OpenBot supprimera votre compte le {date}.",
+  "settings.profile.deletion.scheduledBlocked":
+    "Si, à cette date, vous payez encore une offre ou possédez un serveur que d’autres personnes utilisent, OpenBot annule la suppression.",
+  "settings.profile.deletion.cancel": "Annuler la suppression",
+  "settings.profile.deletion.cancelled": "La suppression du compte est annulée. Votre compte est conservé.",
+  "settings.profile.deletion.loadFailed": "Impossible de charger l’état de la suppression du compte.",
+  "settings.profile.deletion.scheduleFailed": "Impossible de planifier la suppression du compte. Veuillez réessayer.",
+  "settings.profile.deletion.scheduleBlocked":
+    "Vous ne pouvez pas supprimer le compte maintenant. Vous payez une offre ou possédez un serveur que d’autres personnes utilisent.",
+  "settings.profile.deletion.cancelFailed": "Impossible d’annuler la suppression du compte. Veuillez réessayer.",
+  "settings.profile.deletion.dialog.title": "Supprimer votre compte ?",
+  "settings.profile.deletion.dialog.description":
+    "OpenBot supprime votre compte {days} jours après votre confirmation. D’ici là, vous pouvez annuler la suppression.",
+  "settings.profile.deletion.dialog.timeline": "Ce qui se passe",
+  "settings.profile.deletion.dialog.today": "Aujourd’hui",
+  "settings.profile.deletion.dialog.todayDetail":
+    "La suppression est planifiée. Vous restez connecté et pouvez l’annuler dans Réglages.",
+  "settings.profile.deletion.dialog.endDetail":
+    "OpenBot supprime le compte. Après cette date, vous ne pourrez plus le récupérer.",
+  "settings.profile.deletion.dialog.deleted": "Supprimé",
+  "settings.profile.deletion.dialog.deletedProfile": "Votre profil, votre nom et votre photo",
+  "settings.profile.deletion.dialog.deletedSessions": "Vos connexions sur tous les ordinateurs et téléphones",
+  "settings.profile.deletion.dialog.deletedServers":
+    "La connexion de vos serveurs à OpenBot, vos adhésions et vos invitations en attente",
+  "settings.profile.deletion.dialog.kept": "Conservé",
+  "settings.profile.deletion.dialog.keptLocal":
+    "Les agents, discussions et fichiers sur vos ordinateurs et serveurs. Ils ne les ont jamais quittés.",
+  "settings.profile.deletion.dialog.keptInvoices": "Les factures, car la loi les exige.",
+  "settings.profile.deletion.dialog.hold": "Maintenir pour supprimer le compte",
+  "settings.profile.deletion.dialog.holdHint": "Maintenez le bouton enfoncé pendant 2 secondes.",
   "settings.profile.sessions.title": "Sessions du compte",
   "settings.profile.sessions.description":
     "Les sessions restent connectées jusqu’à ce que vous vous déconnectiez ou que vous les déconnectiez. La déconnexion met aussi fin aux connexions distantes actives de ce compte.",
@@ -682,9 +728,9 @@ export const messages = {
     "OpenBot redémarre sur une mise à jour téléchargée quand les agents sont inactifs. Les membres de vos serveurs sont déconnectés brièvement.",
   "settings.updates.idleRestart.title": "Redémarrer OpenBot",
   "settings.updates.idleRestart.relaunchDescription":
-    "OpenBot redémarre quand aucun agent ne travaille. Les nouvelles exécutions de routines attendent jusque-là.",
+    "OpenBot redémarre quand aucun agent ne travaille. Les routines continuent de s’exécuter jusque-là.",
   "settings.updates.idleRestart.updateDescription":
-    "OpenBot installe {target} quand aucun agent ne travaille. Les nouvelles exécutions de routines attendent jusque-là.",
+    "OpenBot installe {target} quand aucun agent ne travaille. Les routines continuent de s’exécuter jusque-là.",
   "settings.updates.idleRestart.relaunch": "Redémarrer si inactif",
   "settings.updates.idleRestart.update": "Installer si inactif",
   "settings.updates.allowRemote.title": "Autoriser les mises à jour par les membres du serveur",
@@ -833,8 +879,15 @@ export const messages = {
     "Les conversations vocales avec n’importe quel agent utilisent la voix en direct d’OpenAI avec votre connexion Codex. Votre voix, vos demandes et les réponses de l’agent sont envoyées à OpenAI.",
   "settings.voice.speech.codexLive.serverDescription":
     "Les conversations vocales avec n’importe quel agent utilisent la voix en direct d’OpenAI avec la connexion Codex du serveur. Votre voix, vos demandes et les réponses de l’agent sont envoyées à OpenAI.",
+  "settings.voice.geminiLive.title": "Voix en direct Gemini",
+  "settings.voice.geminiLive.description":
+    "Les conversations vocales avec n’importe quel agent utilisent Gemini 4 Live avec votre clé d’API Gemini. Votre voix, vos demandes et les réponses de l’agent sont envoyées à Google.",
+  "settings.voice.geminiLive.serverDescription":
+    "Les conversations vocales avec n’importe quel agent utilisent Gemini 4 Live avec la clé d’API Gemini du serveur. Votre voix, vos demandes et les réponses de l’agent sont envoyées à Google.",
   "settings.voice.speech.speed.title": "Vitesse",
   "settings.voice.speech.voice.title": "Voix",
+  "settings.voice.speech.voice.description":
+    "S’applique à votre prochaine conversation vocale. Un agent avec sa propre voix la garde.",
   "settings.voice.speech.voice.female": "Voix féminine {number}",
   "settings.voice.speech.voice.male": "Voix masculine {number}",
   "settings.voice.speech.voice.listen": "Écouter",
@@ -1057,4 +1110,45 @@ export const messages = {
   "settings.profile.extensionSignIn.snoozedOff": "Masquées jusqu’à ce que vous les réactiviez.",
   "settings.profile.extensionSignIn.turnOn": "Réactiver",
   "settings.profile.extensionSignIn.failed": "Impossible de réactiver les demandes de connexion.",
+  "settings.googleApps.title": "Applications Google",
+  "settings.googleApps.description": "Appels que les agents font à Gmail, Google Agenda et Google Drive.",
+  "settings.googleApps.loadFailed": "Impossible de charger l’utilisation des applications Google.",
+  "settings.googleApps.month.title": "Ce mois-ci",
+  "settings.googleApps.month.description":
+    "Toutes les applications Google de ce serveur partagent {free} appels gratuits par mois. Ensuite, 1 crédit = {perCredit} appels. Une recherche compte pour {search} appels.",
+  "settings.googleApps.month.calls": "Appels en {month}",
+  "settings.googleApps.calls": { one: "{amount} appel", other: "{amount} appels" },
+  "settings.googleApps.credits": { one: "{amount} crédit", other: "{amount} crédits" },
+  "settings.googleApps.bar.pace": "jusqu’ici · environ {amount} d’ici le {date}",
+  "settings.googleApps.bar.summary": "{used} jusqu’ici, environ {paced} d’ici le {date}",
+  "settings.googleApps.bar.need": "Environ {credits} pour {month}",
+  "settings.googleApps.bar.freeEnough": "Les appels gratuits suffisent pour {month}",
+  "settings.googleApps.bar.free": "Gratuit",
+  "settings.googleApps.bar.credits": "Crédits",
+  "settings.googleApps.bar.expected": "Prévu",
+  "settings.googleApps.bar.overLimit": "Au-delà de la limite",
+  "settings.googleApps.bar.noCredits": "Aucun crédit",
+  "settings.googleApps.bar.limit": "Limite",
+  "settings.googleApps.bar.of": "{used} sur {total}",
+  "settings.googleApps.bar.setLimit": "Fixer la limite à {amount}",
+  "settings.googleApps.balance.title": "Crédits du serveur",
+  "settings.googleApps.balance.empty": "Plus de crédits. Les appels aux applications Google sont arrêtés.",
+  "settings.googleApps.balance.enough": "Suffisant pour {month} à ce rythme.",
+  "settings.googleApps.balance.runsOut": "Épuisés vers le {date} à ce rythme.",
+  "settings.googleApps.limit.title": "Limite mensuelle de crédits",
+  "settings.googleApps.limit.description":
+    "Quand le serveur atteint la limite, les appels aux applications Google s’arrêtent jusqu’au {date}.",
+  "settings.googleApps.limit.value": "Limite",
+  "settings.googleApps.limit.valueDescription":
+    "1 crédit = {perCredit} appels, donc {credits} = {calls} après les appels gratuits.",
+  "settings.googleApps.limit.unit": "crédits par mois",
+  "settings.googleApps.stopped.limitTitle": "Applications Google arrêtées pour ce mois",
+  "settings.googleApps.stopped.limit":
+    "Le serveur a atteint sa limite de {credits}. Augmentez la limite ou attendez le {date}.",
+  "settings.googleApps.stopped.creditsTitle": "Applications Google arrêtées",
+  "settings.googleApps.stopped.credits":
+    "Le serveur n’a plus de crédits. Achetez des crédits ou attendez le {date} pour de nouveaux appels gratuits.",
+  "settings.googleApps.apps.title": "Par application",
+  "settings.googleApps.apps.description": "Tous les comptes Google et membres de ce serveur.",
+  "settings.googleApps.apps.bar": "{app} : {calls} en {month}",
 } as const satisfies PartialTranslation<typeof source>;

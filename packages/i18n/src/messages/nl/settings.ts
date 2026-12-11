@@ -609,6 +609,52 @@ export const messages = {
   "settings.profile.account.title": "Account",
   "settings.profile.email.title": "E-mail",
   "settings.profile.email.description": "Gebruikt om in te loggen bij OpenBot.",
+  "settings.profile.deletion.title": "Account verwijderen",
+  "settings.profile.deletion.description":
+    "OpenBot verwijdert je account {days} dagen nadat je bevestigt. Tot die tijd kun je het annuleren.",
+  "settings.profile.deletion.paidPlans": {
+    one: "Je betaalt voor {count} abonnement. Zeg het op in Facturering en wacht tot de betaalde periode afloopt.",
+    other: "Je betaalt voor {count} abonnementen. Zeg ze op in Facturering en wacht tot hun betaalde periode afloopt.",
+  },
+  "settings.profile.deletion.sharedServers": {
+    one: "Je bent eigenaar van {count} server die andere mensen gebruiken. Verwijder de andere mensen of draag de server over aan een nieuwe eigenaar.",
+    other:
+      "Je bent eigenaar van {count} servers die andere mensen gebruiken. Verwijder de andere mensen of draag de servers over aan nieuwe eigenaren.",
+  },
+  "settings.profile.deletion.openBilling": "Facturering openen",
+  "settings.profile.deletion.action": "Account verwijderen",
+  "settings.profile.deletion.scheduledTitle": "Verwijdering gepland",
+  "settings.profile.deletion.daysLeft": { one: "Over {count} dag", other: "Over {count} dagen" },
+  "settings.profile.deletion.scheduledDescription": "OpenBot verwijdert je account op {date}.",
+  "settings.profile.deletion.scheduledBlocked":
+    "Als je op die datum nog voor een abonnement betaalt of eigenaar bent van een server die andere mensen gebruiken, annuleert OpenBot de verwijdering.",
+  "settings.profile.deletion.cancel": "Verwijdering annuleren",
+  "settings.profile.deletion.cancelled": "De verwijdering van je account is geannuleerd. Je account blijft bestaan.",
+  "settings.profile.deletion.loadFailed": "Kan de status van de accountverwijdering niet laden.",
+  "settings.profile.deletion.scheduleFailed": "Kan de accountverwijdering niet plannen. Probeer het opnieuw.",
+  "settings.profile.deletion.scheduleBlocked":
+    "Je kunt het account nu niet verwijderen. Je betaalt voor een abonnement of bent eigenaar van een server die andere mensen gebruiken.",
+  "settings.profile.deletion.cancelFailed": "Kan de accountverwijdering niet annuleren. Probeer het opnieuw.",
+  "settings.profile.deletion.dialog.title": "Je account verwijderen?",
+  "settings.profile.deletion.dialog.description":
+    "OpenBot verwijdert je account {days} dagen nadat je bevestigt. Tot die tijd kun je het annuleren.",
+  "settings.profile.deletion.dialog.timeline": "Wat er gebeurt",
+  "settings.profile.deletion.dialog.today": "Vandaag",
+  "settings.profile.deletion.dialog.todayDetail":
+    "De verwijdering wordt gepland. Je blijft ingelogd en je kunt het annuleren in Instellingen.",
+  "settings.profile.deletion.dialog.endDetail":
+    "OpenBot verwijdert het account. Na deze datum kun je het niet terugkrijgen.",
+  "settings.profile.deletion.dialog.deleted": "Verwijderd",
+  "settings.profile.deletion.dialog.deletedProfile": "Je profiel, naam en foto",
+  "settings.profile.deletion.dialog.deletedSessions": "Je aanmeldingen op alle computers en telefoons",
+  "settings.profile.deletion.dialog.deletedServers":
+    "De verbinding van je servers met OpenBot, je lidmaatschappen en je openstaande uitnodigingen",
+  "settings.profile.deletion.dialog.kept": "Behouden",
+  "settings.profile.deletion.dialog.keptLocal":
+    "Agents, chats en bestanden op je computers en servers. Ze hebben die nooit verlaten.",
+  "settings.profile.deletion.dialog.keptInvoices": "Facturen, omdat de wet dat vereist.",
+  "settings.profile.deletion.dialog.hold": "Ingedrukt houden om account te verwijderen",
+  "settings.profile.deletion.dialog.holdHint": "Houd de knop 2 seconden ingedrukt.",
   "settings.profile.sessions.title": "Accountsessies",
   "settings.profile.sessions.description":
     "Sessies blijven ingelogd tot je uitlogt of ze verbreekt. Verbreken beëindigt ook de actieve externe verbindingen van dit account.",
@@ -668,9 +714,9 @@ export const messages = {
     "OpenBot start opnieuw met een gedownloade update wanneer de agents inactief zijn. Leden van je servers worden kort losgekoppeld.",
   "settings.updates.idleRestart.title": "OpenBot opnieuw starten",
   "settings.updates.idleRestart.relaunchDescription":
-    "OpenBot start opnieuw wanneer geen agent werkt. Nieuwe routineruns wachten tot dan.",
+    "OpenBot start opnieuw wanneer geen agent werkt. Routines blijven tot dan draaien.",
   "settings.updates.idleRestart.updateDescription":
-    "OpenBot installeert {target} wanneer geen agent werkt. Nieuwe routineruns wachten tot dan.",
+    "OpenBot installeert {target} wanneer geen agent werkt. Routines blijven tot dan draaien.",
   "settings.updates.idleRestart.relaunch": "Herstart bij inactiviteit",
   "settings.updates.idleRestart.update": "Installeer bij inactiviteit",
   "settings.updates.allowRemote.title": "Sta updates van serverleden toe",
@@ -816,8 +862,15 @@ export const messages = {
     "Spraakgesprekken met elke agent gebruiken live spraak van OpenAI met je Codex-aanmelding. Je stem, je verzoeken en de antwoorden van de agent gaan naar OpenAI.",
   "settings.voice.speech.codexLive.serverDescription":
     "Spraakgesprekken met elke agent gebruiken live spraak van OpenAI met de Codex-aanmelding van de server. Je stem, je verzoeken en de antwoorden van de agent gaan naar OpenAI.",
+  "settings.voice.geminiLive.title": "Gemini live spraak",
+  "settings.voice.geminiLive.description":
+    "Spraakgesprekken met elke agent gebruiken Gemini 4 Live met je Gemini API-sleutel. Je stem, je verzoeken en de antwoorden van de agent gaan naar Google.",
+  "settings.voice.geminiLive.serverDescription":
+    "Spraakgesprekken met elke agent gebruiken Gemini 4 Live met de Gemini API-sleutel van de server. Je stem, je verzoeken en de antwoorden van de agent gaan naar Google.",
   "settings.voice.speech.speed.title": "Snelheid",
   "settings.voice.speech.voice.title": "Stem",
+  "settings.voice.speech.voice.description":
+    "Geldt vanaf je volgende spraakgesprek. Een agent met een eigen stem houdt die.",
   "settings.voice.speech.voice.female": "Vrouwenstem {number}",
   "settings.voice.speech.voice.male": "Mannenstem {number}",
   "settings.voice.speech.voice.listen": "Luisteren",
@@ -1038,4 +1091,45 @@ export const messages = {
   "settings.profile.extensionSignIn.snoozedOff": "Verborgen tot je ze weer aanzet.",
   "settings.profile.extensionSignIn.turnOn": "Weer aanzetten",
   "settings.profile.extensionSignIn.failed": "Kan inlogverzoeken niet weer aanzetten.",
+  "settings.googleApps.title": "Google-apps",
+  "settings.googleApps.description": "Aanroepen die agents doen naar Gmail, Google Agenda en Google Drive.",
+  "settings.googleApps.loadFailed": "Kan het gebruik van Google-apps niet laden.",
+  "settings.googleApps.month.title": "Deze maand",
+  "settings.googleApps.month.description":
+    "Alle Google-apps op deze server delen {free} gratis aanroepen per maand. Daarna geldt 1 credit = {perCredit} aanroepen. Een zoekopdracht telt als {search} aanroepen.",
+  "settings.googleApps.month.calls": "Aanroepen in {month}",
+  "settings.googleApps.calls": { one: "{amount} aanroep", other: "{amount} aanroepen" },
+  "settings.googleApps.credits": { one: "{amount} credit", other: "{amount} credits" },
+  "settings.googleApps.bar.pace": "tot nu toe · ongeveer {amount} op {date}",
+  "settings.googleApps.bar.summary": "{used} tot nu toe, ongeveer {paced} op {date}",
+  "settings.googleApps.bar.need": "Ongeveer {credits} voor {month}",
+  "settings.googleApps.bar.freeEnough": "Gratis aanroepen zijn genoeg voor {month}",
+  "settings.googleApps.bar.free": "Gratis",
+  "settings.googleApps.bar.credits": "Credits",
+  "settings.googleApps.bar.expected": "Verwacht",
+  "settings.googleApps.bar.overLimit": "Boven limiet",
+  "settings.googleApps.bar.noCredits": "Geen credits",
+  "settings.googleApps.bar.limit": "Limiet",
+  "settings.googleApps.bar.of": "{used} van {total}",
+  "settings.googleApps.bar.setLimit": "Limiet op {amount} zetten",
+  "settings.googleApps.balance.title": "Servercredits",
+  "settings.googleApps.balance.empty": "Geen credits meer. Aanroepen naar Google-apps zijn gestopt.",
+  "settings.googleApps.balance.enough": "Genoeg voor {month} in dit tempo.",
+  "settings.googleApps.balance.runsOut": "Op rond {date} in dit tempo.",
+  "settings.googleApps.limit.title": "Maandelijkse creditlimiet",
+  "settings.googleApps.limit.description":
+    "Als de server de limiet bereikt, stoppen aanroepen naar Google-apps tot {date}.",
+  "settings.googleApps.limit.value": "Limiet",
+  "settings.googleApps.limit.valueDescription":
+    "1 credit = {perCredit} aanroepen, dus {credits} = {calls} na de gratis aanroepen.",
+  "settings.googleApps.limit.unit": "credits per maand",
+  "settings.googleApps.stopped.limitTitle": "Google-apps gestopt voor deze maand",
+  "settings.googleApps.stopped.limit":
+    "De server heeft zijn limiet van {credits} bereikt. Verhoog de limiet of wacht tot {date}.",
+  "settings.googleApps.stopped.creditsTitle": "Google-apps gestopt",
+  "settings.googleApps.stopped.credits":
+    "De server heeft geen credits meer. Koop credits of wacht tot {date} voor nieuwe gratis aanroepen.",
+  "settings.googleApps.apps.title": "Per app",
+  "settings.googleApps.apps.description": "Alle Google-accounts en leden op deze server.",
+  "settings.googleApps.apps.bar": "{app}: {calls} in {month}",
 } as const satisfies PartialTranslation<typeof source>;

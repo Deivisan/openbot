@@ -1,3 +1,4 @@
+import { googleAppsCharged, googleAppsMonth } from "@openbot/contracts/google-apps-usage";
 import {
   type AgentPendingRuntime,
   type AvatarColor,
@@ -69,6 +70,7 @@ import {
 } from "@openbot/contracts/team-protocol/current";
 import { EVENTS_CAPABILITY } from "@openbot/contracts/team-protocol/events-v1";
 import { FOCUS_USE_CAPABILITY, FOCUS_USE_ROUTES } from "@openbot/contracts/team-protocol/focus-use-v1";
+import { GOOGLE_APPS_USAGE_CAPABILITY } from "@openbot/contracts/team-protocol/google-apps-usage-v1";
 import { HOST_ADMIN_CAPABILITY } from "@openbot/contracts/team-protocol/host-admin-v1";
 import { HOST_AGENT_LIMIT_CAPABILITY } from "@openbot/contracts/team-protocol/host-agent-limit-v1";
 import { HOST_APPEARANCE_CAPABILITY } from "@openbot/contracts/team-protocol/host-appearance-v1";
@@ -77,6 +79,7 @@ import { HOST_MEMBER_UPDATE_CAPABILITY } from "@openbot/contracts/team-protocol/
 import { HOST_PERSONALITY_CAPABILITY } from "@openbot/contracts/team-protocol/host-personality-v1";
 import { HOST_RELEASE_CAPABILITY } from "@openbot/contracts/team-protocol/host-release-v1";
 import { HOST_RESTART_CAPABILITY } from "@openbot/contracts/team-protocol/host-restart-v1";
+import { HOST_SHARED_INSTRUCTIONS_CAPABILITY } from "@openbot/contracts/team-protocol/host-shared-instructions-v1";
 import { HOST_SIGNAL_HOME_CAPABILITY } from "@openbot/contracts/team-protocol/host-signal-home-v1";
 import { HOST_TIMEZONE_CAPABILITY } from "@openbot/contracts/team-protocol/host-timezone-v1";
 import { HOST_TURN_LIMITS_CAPABILITY } from "@openbot/contracts/team-protocol/host-turn-limits-v1";
@@ -204,7 +207,16 @@ import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
 import { Effect } from "effect";
 import * as Crypto from "expo-crypto";
 import * as Network from "expo-network";
-import { type PropsWithChildren, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type PropsWithChildren,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { AppState, View } from "react-native";
 import { agentInitialMessage, type NewAgentInput } from "@/features/agents/model/agent-initial-message";
 import { showFailureAlert } from "@/features/analytics/failure-reports";
@@ -234,6 +246,7 @@ import type { PushNotificationPreview } from "@/features/push-notifications/push
 import { usePushNotifications } from "@/features/push-notifications/use-push-notifications";
 import { useSyncedNotificationLevelsLoader } from "@/features/push-notifications/use-synced-notification-levels";
 import { QuickActionsSync } from "@/features/quick-actions/quick-actions-sync";
+import { workloadProbe } from "@/features/screen-metrics/workload-probe";
 import { forgetAgentBackdrops, retainAgentBackdrops } from "@/features/settings/model/chat-backdrop";
 import { setSyncedNotificationLevels } from "@/features/settings/model/notification-levels";
 import { clearNotificationRules, setNotificationRules } from "@/features/settings/model/notification-rules";
@@ -300,6 +313,7 @@ import {
   withHostSidebarPins,
   withPhoneSidebarPins,
 } from "@/features/workspace/model/agent-pins";
+import { AgentRecordStore } from "@/features/workspace/model/agent-records";
 import {
   ConnectionUnavailableError,
   ConnectionWaits,
@@ -365,6 +379,7 @@ import { trustedHostKeys } from "@/features/workspace/model/trusted-host-keys";
 import { appendTurnStepLine, latestThoughtId } from "@/features/workspace/model/turn-step-lines";
 import { type CachedPages, createWorkspaceCache } from "@/features/workspace/model/workspace-cache";
 import {
+  createAgentProjections,
   decodeAgent,
   decodeAgentSummaries,
   decodeConversationReads,
@@ -375,6 +390,7 @@ import {
   type RemoteAgent,
   remoteAgentOf,
   updateAgentPayload,
+  withServerAgents,
 } from "@/features/workspace/model/workspace-records";
 import type {
   MobileAgent,
@@ -669,6 +685,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     return () => startDrawerSnapshots(null);
   }, [session.apiUrl, session.user.id]);
   const cachedSummaries = useRef(new Map<string, RemoteAgent[]>());
+  const [agentProjections] = useState(createAgentProjections);
   const restoredServers = useRef(new Set<string>());
   const pageRestores = useRef(new Map<string, { persistLater: boolean }>());
   const persistedInputs = useRef(new Map<string, readonly unknown[]>());
@@ -686,6 +703,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     [workspaceCache],
   );
   const [liveState] = useState(() => new LiveWorkspaceStore());
+  const [agentRecords] = useState(() => new AgentRecordStore<MobileAgent>());
+  useLayoutEffect(() => agentRecords.replace(agents), [agentRecords, agents]);
   const preferenceStore = useMemo(
     () =>
       createWorkspacePreferences(session.apiUrl, session.user.id, {
@@ -1215,26 +1234,23 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       const knownIds = serverAgentIds.current.get(serverId) ?? new Set<string>();
       for (const agent of summaries) knownIds.add(agent.id);
       serverAgentIds.current.set(serverId, knownIds);
-      cachedSummaries.current.set(serverId, replaceEqualDeep(cachedSummaries.current.get(serverId), summaries));
+      const keptSummaries = replaceEqualDeep(cachedSummaries.current.get(serverId), summaries);
+      cachedSummaries.current.set(serverId, keptSummaries);
       setAgents((current) => {
         const previous = new Map(
           current.filter((agent) => agent.serverId === serverId).map((agent) => [agent.id, agent]),
         );
-        const next = [
-          ...current.filter((agent) => agent.serverId !== serverId),
-          ...summaries.map((agent) =>
-            replaceEqualDeep(
-              previous.get(agent.id),
-              projectAgent(serverId, agent, hostColors.current[serverId]?.[agent.id] ?? null),
-            ),
+        const colors = hostColors.current[serverId];
+        const projected = keptSummaries.map((agent) =>
+          replaceEqualDeep(
+            previous.get(agent.id),
+            agentProjections.project(serverId, agent, colors?.[agent.id] ?? null),
           ),
-        ];
-        return next.length === current.length && next.every((agent, index) => agent === current[index])
-          ? current
-          : next;
+        );
+        return withServerAgents(current, serverId, projected);
       });
     },
-    [preferenceStore],
+    [preferenceStore, agentProjections],
   );
 
   const pinChanges = useRef(new Map<string, number>());
@@ -2339,6 +2355,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       applyHostSidebarPins,
     ],
   );
+  useEffect(() => workloadProbe?.receiveTeamEvents(handleTeamEvent, () => agentsRef.current), [handleTeamEvent]);
   const syncedWorkflows = useRef(new Map<string, ReadonlyMap<string, WorkflowSummary>>());
   useEffect(() => {
     const kept = (serverId: string) => !removedServers.current.has(serverId);
@@ -2663,6 +2680,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       teamDirectory: directory,
       conversationStore,
       liveState,
+      agentRecords,
       respondToApproval: async (serverId, input) => {
         const pending = liveState
           .get()
@@ -3289,6 +3307,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
     syncCollections,
     conversationStore,
     liveState,
+    agentRecords,
     sendApproval,
     hostedServerStarting,
     forgetServer,
@@ -3319,9 +3338,19 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         : NO_AGENTS,
     [activeServerHasPreferences, agents, activeServer.id, hiddenAgentIds],
   );
-  const hiddenAgents = useMemo(
-    () => agents.filter((agent) => agent.serverId === activeServer.id && hiddenAgentIds.includes(agent.id)),
-    [agents, activeServer.id, hiddenAgentIds],
+  const hiddenAgents = useMemo(() => {
+    if (hiddenAgentIds.length === 0) return NO_AGENTS;
+    const hidden = agents.filter((agent) => agent.serverId === activeServer.id && hiddenAgentIds.includes(agent.id));
+    return hidden.length === 0 ? NO_AGENTS : hidden;
+  }, [agents, activeServer.id, hiddenAgentIds]);
+  const localServerKind = useCallback(
+    (serverId: string) =>
+      localServerLinks.computers.has(serverId)
+        ? ("computer" as const)
+        : localServerLinks.parents.has(serverId)
+          ? ("onComputer" as const)
+          : null,
+    [localServerLinks],
   );
   const state = useMemo<MobileWorkspaceState>(() => {
     const serverChecks = (
@@ -3373,6 +3402,8 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
         canReadMachineMetrics: (serverId) => administers(serverId, MACHINE_RESOURCES_CAPABILITY),
         canManageAgentMemoryLimit: (serverId) => administers(serverId, AGENT_MEMORY_LIMIT_CAPABILITY),
         canManageMediaApprovalCredits: (serverId) => administers(serverId, MEDIA_APPROVAL_CREDITS_CAPABILITY),
+        canManageGoogleAppsUsage: (serverId) =>
+          googleAppsCharged(googleAppsMonth(new Date())) && administers(serverId, GOOGLE_APPS_USAGE_CAPABILITY),
         canChooseCreditAsks: (serverId) => {
           const server = servers.find((candidate) => candidate.id === serverId);
           return Boolean(
@@ -3406,6 +3437,7 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           );
         },
         canManageServerPersonality: (serverId) => administers(serverId, HOST_PERSONALITY_CAPABILITY),
+        canManageServerSharedInstructions: (serverId) => administers(serverId, HOST_SHARED_INSTRUCTIONS_CAPABILITY),
         servesServerPersonality: (serverId) => {
           const server = servers.find((candidate) => candidate.id === serverId);
           return Boolean(
@@ -3528,17 +3560,12 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
       canUnhideAgent: (agentId) =>
         !hostHiddenIds.includes(agentId) ||
         hostOwnsHide(serverCapabilities.current.get(activeServer.id), activeServer.role),
-      localServerKind: (serverId) =>
-        localServerLinks.computers.has(serverId)
-          ? "computer"
-          : localServerLinks.parents.has(serverId)
-            ? "onComputer"
-            : null,
+      localServerKind,
       canSendNotifications: (serverId) =>
         servers.some((server) => server.id === serverId && showsOnline(server)) && supportsPushNotifications(serverId),
     };
   }, [
-    localServerLinks,
+    localServerKind,
     browser,
     sidebarByServer,
     orderedServers,

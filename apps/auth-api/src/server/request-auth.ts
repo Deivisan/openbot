@@ -7,6 +7,8 @@ import { Effect } from "effect";
 import { accessTokenLifetimeMs, isAccessToken } from "./access-tokens";
 import { type AccountAnalytics, createAccountAnalytics } from "./account-analytics";
 import { AccountAttribution } from "./account-attribution";
+import type { AccountDeletion } from "./account-deletion";
+import { createAccountDeletion } from "./account-deletion-runtime";
 import { signInListCache, signInNotice, withAccountLiveCredits } from "./account-live";
 import { adminTokenMatches } from "./admin-token";
 import { AgentMarketplace, AgentMarketplaceError } from "./agent-marketplace";
@@ -46,6 +48,8 @@ import {
 } from "./feedback-daily-counts";
 import { feedbackOwner } from "./feedback-owner";
 import { GitHubInstallationTokens, GitHubInstallationTokensError } from "./github-installation-tokens";
+import { edgeGitHubResponseCache } from "./github-response-cache";
+import { type GoogleAppsCreditsRoute, GoogleAppsCreditsService } from "./google-apps-credits";
 import { createHostedBilling } from "./hosted-billing";
 import { type HostedServerService, HostedServerServiceError } from "./hosted-server-service";
 import { HostedSiteInputError } from "./hosted-site-contract";
@@ -55,6 +59,8 @@ import { adoptUnlinkedHostedSites, resolveHostedSiteScope } from "./hosted-site-
 import { HostedSiteService } from "./hosted-site-service";
 import { JsonBodyError } from "./json-body";
 import type { ApnsRelaySender } from "./live-activity-relay";
+import { createMailDomainCheck } from "./mail-domain";
+import { mailGuardFor } from "./mail-guard";
 import { MarketplaceQueryError } from "./marketplace-pagination";
 import {
   enforceMarketplaceMutation,
@@ -129,17 +135,32 @@ export function requestAuthService(): AuthService {
   return service;
 }
 
+function authRepository(bindings: WorkerBindings): D1AuthRepository {
+  return new D1AuthRepository(bindings.DB, {
+    signin: signinStore(bindings),
+    sessionCache: new SessionCache(bindings.DB, bindings.SESSION_FEED_SHARED),
+    sessionTruth: sessionTruth(bindings, schedule),
+    remoteSessionEnds: remoteSessionEndPush(bindings, schedule),
+    ownerSharing: truthAddBackCuts(bindings).has("owner") ? "colo" : "isolate",
+  });
+}
+
+export function requestAccountDeletion(): AccountDeletion {
+  const bindings = requireWorkerBindings(env);
+  return createAccountDeletion({
+    database: bindings.DB,
+    repository: authRepository(bindings),
+    remote: lazyRemoteControlPlane(bindings),
+    avatars: bindings.AVATARS,
+    profileChanged: (userId) => notifyAccountProfileChanged(bindings, userId, schedule),
+  });
+}
+
 function buildAuthService(bindings: WorkerBindings): AuthService {
   const exposeDevelopmentCode = bindings.AUTH_EXPOSE_DEVELOPMENT_CODE === "true";
   const analytics = accountAnalytics(bindings);
   return new AuthService({
-    repository: new D1AuthRepository(bindings.DB, {
-      signin: signinStore(bindings),
-      sessionCache: new SessionCache(bindings.DB, bindings.SESSION_FEED_SHARED),
-      sessionTruth: sessionTruth(bindings, schedule),
-      remoteSessionEnds: remoteSessionEndPush(bindings, schedule),
-      ownerSharing: truthAddBackCuts(bindings).has("owner") ? "colo" : "isolate",
-    }),
+    repository: authRepository(bindings),
     accessTokenSecret: bindings.SITE_REPORT_HASH_SECRET,
     accessTokenLifetimeMs: accessTokenLifetimeMs(bindings.ACCESS_TOKEN_LIFETIME_MINUTES),
     delivery: exposeDevelopmentCode ? null : createEmailCodeDelivery(bindings, analytics),
@@ -154,6 +175,8 @@ function buildAuthService(bindings: WorkerBindings): AuthService {
       new CompanySignInService(bindings)
         .usesCompanySignIn(email)
         .pipe(Effect.mapError(() => new AuthOperationError({ message: "Account operation failed." }))),
+    receivesMail: exposeDevelopmentCode ? undefined : createMailDomainCheck(),
+    mailGuard: mailGuardFor(bindings),
     sourceIpAllowances: sourceIpAllowances(bindings),
   });
 }
@@ -257,6 +280,20 @@ export function requestCreditMedia(): CreditMediaService {
     analytics: accountAnalytics(bindings),
     replicaOwnerReads: tokenOwnerReadsOn(bindings),
   });
+}
+
+export function requestGoogleAppsCredits(): GoogleAppsCreditsRoute {
+  const bindings = requireWorkerBindings(env);
+  const plane = requestRemoteControlPlane();
+  return {
+    authenticateHost: (hostId, machineToken) => plane.authenticateHost(hostId, machineToken),
+    credits: new GoogleAppsCreditsService({
+      database: bindings.DB,
+      billing: billingD1(bindings),
+      now: () => Date.now(),
+      receipt: (input) => plane.issueGoogleAppsReceipt(input),
+    }),
+  };
 }
 
 export const requestCreditMediaPayer = Effect.fn("CreditMedia.requestPayer")(function* (request: Request) {
@@ -391,7 +428,12 @@ export function requestGitHubInstallationTokens(): GitHubInstallationTokens {
   if (githubInstallationTokens?.key !== key) {
     githubInstallationTokens = {
       key,
-      service: new GitHubInstallationTokens({ clientId, privateKey, fetch: (input, init) => fetch(input, init) }),
+      service: new GitHubInstallationTokens({
+        clientId,
+        privateKey,
+        fetch: (input, init) => fetch(input, init),
+        responseCache: edgeGitHubResponseCache(),
+      }),
     };
   }
   return githubInstallationTokens.service;
@@ -789,8 +831,8 @@ export function publicMarketplaceJson(value: unknown): Response {
   });
 }
 
-export function apiError(status: number, code: string, message: string): Response {
-  return json({ error: { code, message } }, status);
+export function apiError(status: number, code: string, message: string, suggestion?: string): Response {
+  return json({ error: suggestion === undefined ? { code, message } : { code, message, suggestion } }, status);
 }
 
 export function authErrorResponse(error: unknown): Response {
@@ -798,7 +840,7 @@ export function authErrorResponse(error: unknown): Response {
     return apiError(error.status, error.code, error.message);
   }
   if (error instanceof AuthServiceError) {
-    const response = apiError(error.status, error.code, error.message);
+    const response = apiError(error.status, error.code, error.message, error.suggestion);
     if (error.retryAfterSeconds !== undefined) {
       response.headers.set("Retry-After", String(error.retryAfterSeconds));
     }

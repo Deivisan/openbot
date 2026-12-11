@@ -613,6 +613,51 @@ export const messages = {
   "settings.profile.account.title": "Account",
   "settings.profile.email.title": "Email",
   "settings.profile.email.description": "Usata per accedere a OpenBot.",
+  "settings.profile.deletion.title": "Elimina account",
+  "settings.profile.deletion.description":
+    "OpenBot elimina il tuo account {days} giorni dopo la conferma. Fino ad allora puoi annullare l'eliminazione.",
+  "settings.profile.deletion.paidPlans": {
+    one: "Paghi {count} piano. Annullalo in Fatturazione e attendi la fine del periodo già pagato.",
+    other: "Paghi {count} piani. Annullali in Fatturazione e attendi la fine dei periodi già pagati.",
+  },
+  "settings.profile.deletion.sharedServers": {
+    one: "Possiedi {count} server usato da altre persone. Rimuovi le altre persone o cedi il server a un nuovo proprietario.",
+    other:
+      "Possiedi {count} server usati da altre persone. Rimuovi le altre persone o cedi i server a nuovi proprietari.",
+  },
+  "settings.profile.deletion.openBilling": "Apri Fatturazione",
+  "settings.profile.deletion.action": "Elimina account",
+  "settings.profile.deletion.scheduledTitle": "Eliminazione programmata",
+  "settings.profile.deletion.daysLeft": { one: "Tra {count} giorno", other: "Tra {count} giorni" },
+  "settings.profile.deletion.scheduledDescription": "OpenBot eliminerà il tuo account il {date}.",
+  "settings.profile.deletion.scheduledBlocked":
+    "Se in quella data paghi ancora un piano o possiedi un server usato da altre persone, OpenBot annulla l'eliminazione.",
+  "settings.profile.deletion.cancel": "Annulla eliminazione",
+  "settings.profile.deletion.cancelled": "L'eliminazione dell'account è stata annullata. Il tuo account resta.",
+  "settings.profile.deletion.loadFailed": "Impossibile caricare lo stato dell'eliminazione dell'account.",
+  "settings.profile.deletion.scheduleFailed": "Impossibile programmare l'eliminazione dell'account. Riprova.",
+  "settings.profile.deletion.scheduleBlocked":
+    "Non puoi eliminare l'account ora. Paghi un piano o possiedi un server usato da altre persone.",
+  "settings.profile.deletion.cancelFailed": "Impossibile annullare l'eliminazione dell'account. Riprova.",
+  "settings.profile.deletion.dialog.title": "Eliminare il tuo account?",
+  "settings.profile.deletion.dialog.description":
+    "OpenBot elimina il tuo account {days} giorni dopo la conferma. Fino ad allora puoi annullare l'eliminazione.",
+  "settings.profile.deletion.dialog.timeline": "Cosa succede",
+  "settings.profile.deletion.dialog.today": "Oggi",
+  "settings.profile.deletion.dialog.todayDetail":
+    "L'eliminazione viene programmata. Resti connesso e puoi annullarla in Impostazioni.",
+  "settings.profile.deletion.dialog.endDetail": "OpenBot elimina l'account. Dopo questa data non puoi più recuperarlo.",
+  "settings.profile.deletion.dialog.deleted": "Eliminato",
+  "settings.profile.deletion.dialog.deletedProfile": "Il tuo profilo, il nome e l'immagine",
+  "settings.profile.deletion.dialog.deletedSessions": "I tuoi accessi su tutti i computer e telefoni",
+  "settings.profile.deletion.dialog.deletedServers":
+    "Il collegamento dei tuoi server a OpenBot, le tue iscrizioni e i tuoi inviti aperti",
+  "settings.profile.deletion.dialog.kept": "Conservato",
+  "settings.profile.deletion.dialog.keptLocal":
+    "Agenti, chat e file sui tuoi computer e server. Non li hanno mai lasciati.",
+  "settings.profile.deletion.dialog.keptInvoices": "Le fatture, perché la legge lo richiede.",
+  "settings.profile.deletion.dialog.hold": "Tieni premuto per eliminare l'account",
+  "settings.profile.deletion.dialog.holdHint": "Tieni premuto il pulsante per 2 secondi.",
   "settings.profile.sessions.title": "Sessioni dell'account",
   "settings.profile.sessions.description":
     "Le sessioni restano attive finché non esci o non le disconnetti. Disconnettere una sessione termina anche le connessioni remote attive di questo account.",
@@ -673,9 +718,9 @@ export const messages = {
     "OpenBot si riavvia con un aggiornamento scaricato quando gli agenti sono inattivi. I membri dei tuoi server vengono disconnessi per un breve periodo.",
   "settings.updates.idleRestart.title": "Riavvia OpenBot",
   "settings.updates.idleRestart.relaunchDescription":
-    "OpenBot si riavvia quando nessun agente sta lavorando. Le nuove esecuzioni delle routine attendono fino ad allora.",
+    "OpenBot si riavvia quando nessun agente sta lavorando. Le routine continuano a essere eseguite fino ad allora.",
   "settings.updates.idleRestart.updateDescription":
-    "OpenBot installa {target} quando nessun agente sta lavorando. Le nuove esecuzioni delle routine attendono fino ad allora.",
+    "OpenBot installa {target} quando nessun agente sta lavorando. Le routine continuano a essere eseguite fino ad allora.",
   "settings.updates.idleRestart.relaunch": "Riavvia quando inattivo",
   "settings.updates.idleRestart.update": "Installa quando inattivo",
   "settings.updates.allowRemote.title": "Consenti aggiornamenti dai membri del server",
@@ -823,8 +868,15 @@ export const messages = {
     "Le conversazioni vocali con qualsiasi agente usano la voce dal vivo di OpenAI con il tuo accesso a Codex. La tua voce, le tue richieste e le risposte dell'agente vanno a OpenAI.",
   "settings.voice.speech.codexLive.serverDescription":
     "Le conversazioni vocali con qualsiasi agente usano la voce dal vivo di OpenAI con l'accesso a Codex del server. La tua voce, le tue richieste e le risposte dell'agente vanno a OpenAI.",
+  "settings.voice.geminiLive.title": "Voce dal vivo di Gemini",
+  "settings.voice.geminiLive.description":
+    "Le conversazioni vocali con qualsiasi agente usano Gemini 4 Live con la tua chiave API di Gemini. La tua voce, le tue richieste e le risposte dell'agente vanno a Google.",
+  "settings.voice.geminiLive.serverDescription":
+    "Le conversazioni vocali con qualsiasi agente usano Gemini 4 Live con la chiave API di Gemini del server. La tua voce, le tue richieste e le risposte dell'agente vanno a Google.",
   "settings.voice.speech.speed.title": "Velocità",
   "settings.voice.speech.voice.title": "Voce",
+  "settings.voice.speech.voice.description":
+    "Vale dalla prossima conversazione vocale. Un agente con una propria voce la mantiene.",
   "settings.voice.speech.voice.female": "Voce femminile {number}",
   "settings.voice.speech.voice.male": "Voce maschile {number}",
   "settings.voice.speech.voice.listen": "Ascolta",
@@ -1045,4 +1097,45 @@ export const messages = {
   "settings.profile.extensionSignIn.snoozedOff": "Nascoste finché non le riattivi.",
   "settings.profile.extensionSignIn.turnOn": "Riattiva",
   "settings.profile.extensionSignIn.failed": "Impossibile riattivare le richieste di accesso.",
+  "settings.googleApps.title": "App Google",
+  "settings.googleApps.description": "Chiamate che gli agenti fanno a Gmail, Google Calendar e Google Drive.",
+  "settings.googleApps.loadFailed": "Impossibile caricare l’utilizzo delle app Google.",
+  "settings.googleApps.month.title": "Questo mese",
+  "settings.googleApps.month.description":
+    "Tutte le app Google di questo server condividono {free} chiamate gratuite al mese. Dopo, 1 credito = {perCredit} chiamate. Una ricerca conta come {search} chiamate.",
+  "settings.googleApps.month.calls": "Chiamate a {month}",
+  "settings.googleApps.calls": { one: "{amount} chiamata", other: "{amount} chiamate" },
+  "settings.googleApps.credits": { one: "{amount} credito", other: "{amount} crediti" },
+  "settings.googleApps.bar.pace": "finora · circa {amount} entro il {date}",
+  "settings.googleApps.bar.summary": "{used} finora, circa {paced} entro il {date}",
+  "settings.googleApps.bar.need": "Circa {credits} per {month}",
+  "settings.googleApps.bar.freeEnough": "Le chiamate gratuite bastano per {month}",
+  "settings.googleApps.bar.free": "Gratis",
+  "settings.googleApps.bar.credits": "Crediti",
+  "settings.googleApps.bar.expected": "Previsto",
+  "settings.googleApps.bar.overLimit": "Oltre il limite",
+  "settings.googleApps.bar.noCredits": "Nessun credito",
+  "settings.googleApps.bar.limit": "Limite",
+  "settings.googleApps.bar.of": "{used} di {total}",
+  "settings.googleApps.bar.setLimit": "Imposta il limite a {amount}",
+  "settings.googleApps.balance.title": "Crediti del server",
+  "settings.googleApps.balance.empty": "Crediti esauriti. Le chiamate alle app Google sono ferme.",
+  "settings.googleApps.balance.enough": "Sufficienti per {month} a questo ritmo.",
+  "settings.googleApps.balance.runsOut": "Finiscono intorno al {date} a questo ritmo.",
+  "settings.googleApps.limit.title": "Limite mensile di crediti",
+  "settings.googleApps.limit.description":
+    "Quando il server raggiunge il limite, le chiamate alle app Google si fermano fino al {date}.",
+  "settings.googleApps.limit.value": "Limite",
+  "settings.googleApps.limit.valueDescription":
+    "1 credito = {perCredit} chiamate, quindi {credits} = {calls} dopo le chiamate gratuite.",
+  "settings.googleApps.limit.unit": "crediti al mese",
+  "settings.googleApps.stopped.limitTitle": "App Google ferme per questo mese",
+  "settings.googleApps.stopped.limit":
+    "Il server ha raggiunto il limite di {credits}. Alza il limite o attendi fino al {date}.",
+  "settings.googleApps.stopped.creditsTitle": "App Google ferme",
+  "settings.googleApps.stopped.credits":
+    "Il server non ha più crediti. Acquista crediti o attendi fino al {date} per nuove chiamate gratuite.",
+  "settings.googleApps.apps.title": "Per app",
+  "settings.googleApps.apps.description": "Tutti gli account Google e i membri di questo server.",
+  "settings.googleApps.apps.bar": "{app}: {calls} a {month}",
 } as const satisfies PartialTranslation<typeof source>;

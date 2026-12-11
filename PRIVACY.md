@@ -130,6 +130,12 @@ the billing period, the currency, the amount and its USD amount, the subscriptio
 the paid period, whether the renewal is cancelled, and the reason that a payment failed or a plan
 ended. It has no email, name, card data or server ID.
 An account deletion clears its profile reference and stops pending account event delivery.
+You can delete your account in Settings > Profile when it pays for no plan, license or hosted server
+and owns no server that has other members. The deletion happens 30 days later, and you can cancel it
+until then. Then the account service deletes your name, picture, chat color, sign-ins, server
+memberships and the servers that you own, and replaces your email with a placeholder. It keeps an
+empty account record with its ID, and your billing records and invoices, because the law requires
+them. Data on your computers and servers stays there.
 Once a day, the account service sends OpenPanel the number of accounts that were active on the
 day before, with no account ID. It counts each account once, on all its computers, phones and
 servers. It does not count an account whose analytics answer is off, an account whose computer has
@@ -208,6 +214,11 @@ tab stays on the same site. **Allow always** holds for that site in all agent ta
 server restarts. On a joined server, it holds only in the tabs of the same agent, and the server keeps the
 location that the member sent in memory for that time and gives it to the site again in those tabs. OpenBot does not store the location or the answer in the SQLite database,
 and does not send it to the account service or analytics.
+An owner or admin can write About me and Rules for every agent in Server settings. The server keeps
+them in a file on that computer. While Custom behavior is on, it sends them, with known secrets
+masked, to the provider of each agent on that server as part of the agent instructions. The agents use them in the
+chats of every member of that server, so a member can learn About me through an agent. They are not sent to the account service or
+analytics. An instance transfer copies them to the new server.
 Channel history keeps its existing membership and task checks. Messaging history stays within its
 current link. The full conversation stays in local SQLite storage. No history text is sent to the
 account service or analytics by these tools.
@@ -573,7 +584,11 @@ The service stores:
   service keeps a hold record: the job ID, the account or server that pays, the account that started
   it, the model, the credits held and charged, the result (completed, failed, canceled, refused or
   expired), whether welcome credits paid for it, the media generation processor and its job ID, and
-  the times. It keeps no prompt, picture or result file. Deleting the account removes the hold records of its own balance. For the free
+  the times. It keeps no prompt, picture or result file. Deleting the account removes the hold records of its own balance.
+  When a server pays credits for Gmail, Google Calendar and Google Drive calls through the OpenBot
+  Google sign-in app, the server sends only the month and a random request ID. The service keeps a
+  hold record of the model `google-apps` with the server, the month, that ID, the credits and the
+  times. The calls, the app of each call and the Google account stay on the server. For the free
   monthly credits of a paid license, it keeps a grant record: the license, the account or server that
   has them, the credits given and left, and the start and end times. Deleting the account removes the
   grant records of its own balance. The 10 welcome credits of each account have a grant record of the
@@ -1048,6 +1063,24 @@ the SMTP provider sends it only when Cloudflare surely did not send it. Cloudfla
 recipient address and message content as the SMTP provider. OpenBot does not use the other service
 after an unconfirmed send, so you do not get the same message twice.
 
+Before it sends a sign-in code or a team invitation, the account service
+checks that the domain of the recipient address can receive mail. For a domain that is not a common
+mail provider, it asks Cloudflare DNS over HTTPS (`cloudflare-dns.com`) for the MX, A and AAAA
+records of the domain. The query has only the domain, not the address. The service keeps the result
+(the domain and whether it can receive mail) in memory and in the Cloudflare cache of the data center
+for up to one hour, and for 5 minutes when the domain cannot receive mail. It does not store it in a
+database.
+
+The SMTP provider (Resend) tells the account service, through a signed webhook, when a message was
+sent, when it bounced and when the recipient marked it as spam. The account service keeps the event
+ID, the kind of event and its time for 8 days, to count the bounce and spam rates of the last 24
+hours. When a message bounced for good or was marked as spam, the service keeps a keyed hash (HMAC)
+of the recipient address, the reason and the time. It then does not send a sign-in code or an
+invitation to that address: for 30 days after a bounce, and with no end after a spam report. To
+limit sign-in codes to 10 for each address in each UTC day, it also keeps a keyed hash of the
+address, the day and the number of codes, and deletes them after 2 days. These records do not
+contain the address itself, and they are not linked to an account.
+
 The contact form on `openbot.run/contact` sends your message to the OpenBot mailbox through the same
 SMTP provider. The message contains the email address, topic and text that you enter, and the name and
 company when you enter them. The account service stores none of these values. To limit how many
@@ -1397,7 +1430,7 @@ that they can see. Cookies and site data of a profile do not leave the host. Cle
 remove the cookies and site data of a profile.
 Websites receive the browser's Chromium user agent. HTTPS sites and local loopback HTTP sites also
 receive basic client hints with the Chromium major version, operating-system name, and desktop flag.
-Google account requests retain the Electron version token for sign-in compatibility.
+Google account requests also receive the OpenBot version for sign-in compatibility.
 
 ## Remote Team API
 
@@ -1561,7 +1594,13 @@ Network traffic can also occur when:
   the renewal of the token, go through OpenBot's Signal service (`signal.openbot.run`) with a ticket
   of the computer, because only Signal holds the app's client secret. Signal passes the grant, the
   PKCE verifier or the refresh token to Google, and returns Google's answer with the new tokens to the
-  computer. It does not store or log them. The tokens stay on the computer, and the emails, files and
+  computer. It does not store or log them. With each of these requests the computer also sends, for
+  the daily OpenBot limit of that Google app, a hash of the app and the account (not the email address),
+  the day and the number of calls on that day. Signal keeps the highest number for each computer and
+  account in memory until the end of the day, Pacific time. For Gmail, Google Calendar and Google
+  Drive, the computer also sends the month, the number of calls of the server in that month and a
+  receipt that the account service signed with the credits that the server paid this month. Signal
+  uses them only to answer that request and does not keep them. The tokens stay on the computer, and the emails, files and
   events that an agent reads or changes go between the computer and Google directly, not through
   Signal. When an agent asks to send a Gmail draft, the computer reads the draft from the Gmail API
   (`gmail.googleapis.com`) with the token of that Gmail sign-in and shows its sender, recipients,
@@ -1663,6 +1702,26 @@ Network traffic can also occur when:
   agent goes into the chat as the member's message, and the agent's text answer goes to OpenAI to be
   spoken. The live transcript goes only to that member's devices and is not saved. The session stops
   when the member ends it, closes the app or loses access;
+- the user turns on Gemini live voice in **Settings → Voice**, saves a Gemini API key there, and
+  starts a voice conversation with an agent on this computer, with any provider. OpenBot sends the key
+  to `generativelanguage.googleapis.com` to get a short-lived token for one session, with the model
+  `gemini-4-live`, the short relay instructions of OpenBot with the agent's name, and the tool that
+  passes a request to the agent. The app window then opens a WebSocket to Google with that token: the
+  microphone audio goes from this computer to Google, and the spoken reply and the transcript come back,
+  until the pane closes. The key itself stays on this computer, encrypted in `gemini-live-key.json` in
+  the application data folder; **Remove** deletes it. Each request that the voice gives to the agent
+  goes to the agent's own provider as a text message, as for a typed message, and shows in the chat,
+  with the transcript lines since the previous request. The agent's text answer, with saved secrets
+  masked, then goes to Google to be spoken. The voice transcript is not added to the chat; no recording
+  is kept. Google handles the audio and the text under its own policy and the terms of the user's
+  Gemini API key. The setting is saved in `speech-preference.json`. It is off by default;
+- an owner or admin saves a Gemini API key for a server in **Server Settings → Agent defaults**, and a member of
+  that server starts Gemini live voice from the desktop app or the web client. The server gets the
+  token from Google as above, with its own key, and gives only the token to the member's device. The
+  microphone audio and the spoken reply then go directly between the member's device and Google, not
+  through the server. Each request goes into the chat as the member's message, and the agent's answer
+  goes back to the member's device, which gives it to Google to be spoken. The session stops when the
+  member ends it, closes the app or loses access;
 - an agent uses the `openbot.web_search` tool. Only agents on a provider with no web search tool of
   its own get it. OpenBot starts a separate Codex App Server process, which sends the agent's question
   to OpenAI through the default Codex sign-in of this computer. OpenAI searches the web and returns a
@@ -1704,7 +1763,11 @@ Network traffic can also occur when:
   of the public repositories where the OpenBot GitHub App is installed on your own account or on an
   account where you can already reach a repository, so the list shows public repositories that you
   can read but have no own access to. It does not store or log either token, and it gets no chats, files
-  or commands. Agents reach the GitHub MCP server through a local server on `127.0.0.1`, which adds
+  or commands. So that each call needs less work, the service keeps GitHub's last answer about your
+  installations and repositories in the Cloudflare cache for at most 8 hours. The copy is encrypted
+  with a key that comes from your GitHub token, and the service does not keep that token, so it can
+  open the copy only during a call that you make. GitHub still checks your token and your access on
+  each call, and the copy is used only when GitHub says that the answer did not change. Agents reach the GitHub MCP server through a local server on `127.0.0.1`, which adds
   the right token to each call;
 - the user approves a bug report or a feature idea that an agent wrote. Before the card, OpenBot
   sends the title to the central account service (`api.openbot.run`) with the account session, and the

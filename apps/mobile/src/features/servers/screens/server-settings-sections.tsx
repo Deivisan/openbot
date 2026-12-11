@@ -12,6 +12,7 @@ import Earth from "lucide-react-native/icons/earth";
 import Fingerprint from "lucide-react-native/icons/fingerprint-pattern";
 import HardDrive from "lucide-react-native/icons/hard-drive";
 import KeyRound from "lucide-react-native/icons/key-round";
+import LayoutGrid from "lucide-react-native/icons/layout-grid";
 import RadioTower from "lucide-react-native/icons/radio-tower";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
@@ -38,12 +39,14 @@ import {
   ServerRemoteChatContentRow,
   ServerSkillLearningRow,
 } from "@/features/servers/components/server-learning-rows";
+import { ServerSharedInstructionsSection } from "@/features/servers/components/server-shared-instructions-section";
 import { ServerAgentLimitRow, ServerTurnLimitsRows } from "@/features/servers/components/server-turn-limits-rows";
 import { ServerVoiceModelRow } from "@/features/servers/components/server-voice-model-row";
 import { TrailingValue } from "@/features/servers/components/trailing-value";
 import { SERVER_ROLE_LABEL_KEYS } from "@/features/servers/model/server-role";
 import { canRestartServer, useOwnerHostedServerIds } from "@/features/servers/model/server-settings-access";
 import { timeZoneLabel } from "@/features/servers/model/time-zones";
+import { googleAppsMonthView, useGoogleAppsUsage } from "@/features/servers/model/use-google-apps-usage";
 import { useLockedAction } from "@/features/servers/model/use-locked-action";
 import { useServerBrowserProfiles } from "@/features/servers/model/use-server-browser-profiles";
 import { useServerProviders } from "@/features/servers/model/use-server-providers";
@@ -162,6 +165,7 @@ export function ServerAiSection({ serverId }: { serverId: string }) {
   return (
     <SettingsSection title={t("mobile.server.settings.aiSection")}>
       <ServerProvidersRow serverId={serverId} />
+      <ServerGoogleAppsRow serverId={serverId} />
     </SettingsSection>
   );
 }
@@ -311,6 +315,7 @@ export function permitsAgentSettings(checks: ServerChecks, serverId: string): bo
     checks.canManageServerTurnLimits(serverId) ||
     checks.canManageServerAgentLimit(serverId) ||
     checks.canManageServerPersonality(serverId) ||
+    checks.canManageServerSharedInstructions(serverId) ||
     checks.canManageAgentMemoryLimit(serverId) ||
     checks.canManageMemoryReview(serverId) ||
     checks.canManageSkillLearning(serverId) ||
@@ -399,6 +404,7 @@ export function ServerAgentsSection({ serverId }: { serverId: string }) {
   const turnLimits = useServerFlag(serverId, "canManageServerTurnLimits");
   const agentLimit = useServerFlag(serverId, "canManageServerAgentLimit");
   const personality = useServerFlag(serverId, "canManageServerPersonality");
+  const sharedInstructions = useServerFlag(serverId, "canManageServerSharedInstructions");
   const memoryLimit = useServerFlag(serverId, "canManageAgentMemoryLimit");
   const memoryReview = useServerFlag(serverId, "canManageMemoryReview");
   const skillLearning = useServerFlag(serverId, "canManageSkillLearning");
@@ -411,6 +417,7 @@ export function ServerAgentsSection({ serverId }: { serverId: string }) {
       {turnLimits ? <ServerTurnLimitsRows serverId={serverId} /> : null}
       {agentLimit ? <ServerAgentLimitRow serverId={serverId} /> : null}
       {personality ? <ServerPersonalityRow serverId={serverId} /> : null}
+      {sharedInstructions ? <ServerSharedInstructionsSection serverId={serverId} /> : null}
       {memoryLimit ? <ServerMemoryLimitRow serverId={serverId} /> : null}
       {memoryReview ? <ServerMemoryReviewRow serverId={serverId} /> : null}
       {skillLearning ? <ServerSkillLearningRow serverId={serverId} /> : null}
@@ -553,6 +560,30 @@ function ServerProvidersRow({ serverId }: { serverId: string }) {
       onPress={() => router.push({ pathname: "/server-settings/providers", params: { serverId } })}
     >
       <Typography.Paragraph>{t("mobile.server.settings.providers")}</Typography.Paragraph>
+    </SettingsRow>
+  );
+}
+
+function ServerGoogleAppsRow({ serverId }: { serverId: string }) {
+  const available = useServerFlag(serverId, "canManageGoogleAppsUsage");
+  return available ? <GoogleAppsLinkRow serverId={serverId} /> : null;
+}
+
+function GoogleAppsLinkRow({ serverId }: { serverId: string }) {
+  const { t, format } = useText();
+  const usage = useGoogleAppsUsage(serverId).value;
+  const total = usage ? googleAppsMonthView(usage, Date.now()).total : null;
+  return (
+    <SettingsRow
+      leading={<RowIcon icon={LayoutGrid} />}
+      trailing={
+        total === null ? undefined : (
+          <TrailingValue value={t("mobile.server.googleApps.calls", { count: total, amount: format.number(total) })} />
+        )
+      }
+      onPress={() => router.push({ pathname: "/server-settings/google-apps", params: { serverId } })}
+    >
+      <Typography.Paragraph>{t("mobile.server.route.googleApps")}</Typography.Paragraph>
     </SettingsRow>
   );
 }
